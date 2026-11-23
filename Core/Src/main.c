@@ -19,12 +19,15 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "spi.h"
+#include "tim.h"
 #include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stm32l4xx_ll_rcc.h>
 #include <stdio.h>
+#include <stdlib.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -34,7 +37,11 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define FIFO_CONTROL 0x28
+#define FIFO_SAMPLES 0x29
+#define INTMAP1 0x2A
+#define FILTER_CTL 0x2C
+#define POWER_CTL 0x2D
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -46,7 +53,8 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-
+volatile uint32_t exti0_count = 0;
+volatile uint32_t tim2_clock = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -57,63 +65,96 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+void my_SPI_Transmit(SPI_HandleTypeDef *hspi, const uint8_t *pData, uint16_t Size, uint32_t Timeout){
+
+}
+
+
+void my_GPIO_WritePin(GPIO_TypeDef *GPIOx, uint16_t GPIO_Pin, GPIO_PinState PinState){
+	if(PinState == GPIO_PIN_SET){
+		GPIOx->BSRR = GPIO_Pin;
+	}
+	else if(PinState == GPIO_PIN_RESET){
+		GPIOx->BRR = GPIO_Pin;
+	}
+}
+
+void my_GPIO_Toggle(GPIO_TypeDef *GPIOx, uint16_t GPIO_Pin){
+	uint32_t odr_state = GPIOx->ODR;
+	uint16_t set_pin = odr_state & GPIO_Pin;
+	uint16_t reset_pin = ~odr_state & GPIO_Pin;
+
+	GPIOx->BSRR = (set_pin << 16) | reset_pin ;
+}
+
 int __io_putchar(int ch){
-	HAL_UART_Transmit(&huart2, (uint8_t*)&ch, 1, HAL_MAX_DELAY);
+	HAL_UART_Transmit(&huart2, (uint8_t*)&ch, 1, 10);
 	return 0;
 }
 
-void ADXL362_WakeUp(){
-	uint8_t writeInfo[3] = {0x0A, 0x2D, 0x02};
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
-	HAL_SPI_Transmit(&hspi2, writeInfo, 3, 10);
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+void writeADXLRegister(int register_location, int register_value){
+	uint8_t pbufer[3] = {0x0A,register_location, register_value};
+	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+	HAL_SPI_Transmit(&hspi2, (const uint8_t *)pbufer, 3, 10);
+	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 }
 
-// status: 0: x axis; 1: y axis; 2: z axis
-uint16_t sensor_read(int status){
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+void set_ADXL_FIFO(){
+	writeADXLRegister(POWER_CTL, 0x00);	// make the device standby
+	writeADXLRegister(FILTER_CTL, 0x04);	// set FILTER_CTL: +-2g, 200hz
+	writeADXLRegister(INTMAP1, 0x04);	// set INTMAP1: set FIFO_WATERMARK
+	writeADXLRegister(FIFO_SAMPLES, 0x2C);	// set FIFO SAMPLES: 44(32 + 12), need to plus 256 in  FIFO_CONTROL
+	writeADXLRegister(FIFO_CONTROL, 0x0A);	// set FIFO_CONTROL: AH + no record temp + stream mode
+	writeADXLRegister(POWER_CTL, 0x02);	// make the device measure
+}
+
+void set_ADXL_INT1_dataReady(){
+	writeADXLRegister(POWER_CTL, 0x00);	// make the device standby
+	writeADXLRegister(FILTER_CTL, 0x04);	// set FILTER_CTL: +-2g, 200hz
+	writeADXLRegister(INTMAP1, 0x01);	// set INTMAP1
+	writeADXLRegister(POWER_CTL, 0x02);	// make the device measure
+}
+
+
+void EXTI0_IRQHandler(void)
+{
+    EXTI->PR1 = EXTI_PR1_PIF0; // clear the pending
+    exti0_count++;
+    tim2_clock = TIM2->CNT;
+}
+
+void set_EXTI_Interupt(){
+	__HAL_RCC_SYSCFG_CLK_ENABLE();	// need to open the clock, why I initail it in CubeMx
+	SYSCFG->EXTICR[0] &= ~SYSCFG_EXTICR1_EXTI0_Msk;
+	SYSCFG->EXTICR[0] |= SYSCFG_EXTICR1_EXTI0_PB;
+	EXTI->RTSR1 |= EXTI_RTSR1_RT0;
+	EXTI->PR1 = EXTI_PR1_PIF0_Msk;
+	EXTI->IMR1 |= EXTI_IMR1_IM0;
+	NVIC_EnableIRQ(EXTI0_IRQn); // must add
+	// NVIC_SetPriority(EXTI0_IRQn, 5);
+}
+
+
+void get_sensor_all_axes_raw_data(uint16_t xyz_raw_data[3]){
+	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 	uint8_t spiCommand = 0x0B;
 	HAL_SPI_Transmit(&hspi2, &spiCommand, 1, 10);
 
-	uint8_t axis_register;
-	switch(status){
-		case 0:
-			axis_register = 0x0E;
-			break;
-		case 1:
-			axis_register = 0x10;
-			break;
-		case 2:
-			axis_register = 0x12;
-			break;
-		default:
-			axis_register = 0x00;
-			break;
-	}
+	uint8_t axis_register = 0x0E; 	// the address of XDATA_L
+	uint8_t axis_raw[6];
 	HAL_SPI_Transmit(&hspi2, &axis_register, 1, 10);
-	uint8_t axis_raw[2];
-	HAL_SPI_Receive(&hspi2, axis_raw, 2, 10);
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+	HAL_SPI_Receive(&hspi2, axis_raw, 6, 10);	// burst read
+	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 
-	uint16_t returnValue = axis_raw[0] | (axis_raw[1] << 8);
-	printf("return value is: %04X\r\n", returnValue);
-	return returnValue;
+	for(int i=0; i<3; ++i){
+		xyz_raw_data[i] = ((uint16_t)axis_raw[2*i+1] << 8) | axis_raw[2*i];
+	}
+	// printf("x raw data: %04X, y raw data: %04X, z raw data: %04X\r\n", xyz_raw_data[0], xyz_raw_data[1], xyz_raw_data[2]);
 }
 
-uint8_t read_reg(uint8_t addr){
-	uint8_t cmd = 0x0B;
-	uint8_t returnValue = 0x5A;   // 刻意給一個特別的初始值
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
-	HAL_SPI_Transmit(&hspi2, &cmd, 1, 10);
-	HAL_SPI_Transmit(&hspi2, &addr, 1, 10);
-	HAL_SPI_Receive(&hspi2, &returnValue, 1, 10);
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
-	return returnValue;
-}
-
-
+/*
 uint8_t get_sensor_IDRegister(){
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 	uint8_t spiCommand = 0x0B;
 	uint8_t register_addr = 0x00;
 	uint8_t returnValue;
@@ -122,14 +163,14 @@ uint8_t get_sensor_IDRegister(){
 	s1 = HAL_SPI_Transmit(&hspi2, (const uint8_t*) &spiCommand, 1, 10);
 	s2 = HAL_SPI_Transmit(&hspi2, (const uint8_t*) &register_addr, 1, 10);
 	s3 = HAL_SPI_Receive(&hspi2, &returnValue, 1, 10);
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 	return returnValue;
 }
+*/
 
 
 
 float convert_to_SI(int16_t register_data){
-	printf("current value is: %d\r\n", register_data);
 	return register_data * 0.001f * 9.8;
 }
 
@@ -166,39 +207,11 @@ int main(void)
   MX_GPIO_Init();
   MX_USART2_UART_Init();
   MX_SPI2_Init();
+  MX_TIM1_Init();
+  MX_TIM2_Init();
+  MX_TIM6_Init();
   /* USER CODE BEGIN 2 */
-  printf("Hello, World\r\n");
-  HAL_Delay(100);
-  printf("ID = 0x%02X\r\n", get_sensor_IDRegister());
-  // printf("get_sensor_IDRegister() is: %d\r\n", get_sensor_IDRegister());
-  if(get_sensor_IDRegister() == 0xAD){
-	  printf("ADXL is connected\r\n");
-  }
-  else{
-	  printf("ADXL is not connected\r\n");
-  }
-  HAL_Delay(10);
-  for (int i = 0; i < 3; i++) {
-  	printf("0x00 = 0x%02X  0x01 = 0x%02X  0x02 = 0x%02X\r\n",
-  	       read_reg(0x00), read_reg(0x01), read_reg(0x02));
-  	HAL_Delay(100);
-  }
 
-  /*
-  uint8_t tx = 0xA5, rx = 0;
-  HAL_SPI_TransmitReceive(&hspi2, &tx, &rx, 1, 10);
-  printf("loopback: got 0x%02X\r\n", rx);
-
-  HAL_Delay(10);
-  printf("0x00 = 0x%02X (expect 0xAD)\r\n", read_reg(0x00));
-  printf("0x01 = 0x%02X (expect 0x1D)\r\n", read_reg(0x01));
-  printf("0x02 = 0x%02X (expect 0xF2)\r\n", read_reg(0x02));
-  read_reg(0x00);   // 先讓 SPI 啟動一次
-  while (1) {       // 暫時的測試迴圈，測完刪掉
-  	printf("A0 = %d\r\n", HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0));
-  	HAL_Delay(500);
-  }
-	*/
 
   /* USER CODE END 2 */
 
@@ -208,22 +221,75 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  ADXL362_WakeUp();
+  writeADXLRegister(0x1F,  0x52);	// reset the ADXL362
+  HAL_Delay(1);						// reset needs at lest 0.5ms
+
+  set_ADXL_INT1_dataReady();		// set_ADXL_INT1_dataReady();
+  // set_ADXL_FIFO();
+
+  set_EXTI_Interupt();
+
+  uint32_t old_exti0_count = exti0_count;
+  uint16_t acceleration_raw[3];
+  get_sensor_all_axes_raw_data(acceleration_raw);
+
+
+  uint32_t old_tim2_time = tim2_clock;
+  HAL_TIM_Base_Start(&htim2);
+
+  uint32_t last_tick = 0;
+  uint32_t previous_interrupt_count = 0;
+  uint32_t current_interrupt_count = 0;
+  uint32_t dt_max = 0;
+  uint32_t dt_min = 0xFFFFFFFF;
+  uint32_t gap_count = 0;
+  uint8_t first_time = 1;
   while (1)
   {
+	  if(HAL_GetTick() - last_tick > 1000){
+	  	printf("dt_max  is: %lu, dt_min  is: %lu, interupt_count is: %lu\r\n",dt_max, dt_min, current_interrupt_count - previous_interrupt_count);
+		dt_max = 0;
+	  	dt_min = 0xFFFFFFFF;
+	  	previous_interrupt_count = current_interrupt_count;
+	  	last_tick = HAL_GetTick();
+	  }
 
-	  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
-	  HAL_Delay(500);
-	  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
-	  HAL_Delay(500);
+	  // EXTI->SWIER1 |= EXTI_SWIER1_SWI0;
+	  if(exti0_count != old_exti0_count){
+		  // EXTI->IMR1 &= ~EXTI_IMR1_IM0; can i use this approach
+		  __asm__ __volatile__ ("CPSID i");
+		  uint32_t current_tim2_clock = tim2_clock;   // why tim2_clock should in ISR
+		  uint32_t current_extio_count = exti0_count;
+		  __asm__ __volatile__ ("CPSIE i");
+		  // EXTI->IMR1 |= EXTI_IMR1_IM0; can i use this approach
 
-	  uint16_t x_acceleration_raw = sensor_read(0);
-	  uint16_t y_acceleration_raw = sensor_read(1);
-	  uint16_t z_acceleration_raw = sensor_read(2);
-	  float x_acceleration_si = convert_to_SI(x_acceleration_raw);
-	  float y_acceleration_si = convert_to_SI(y_acceleration_raw);
-	  float z_acceleration_si = convert_to_SI(z_acceleration_raw);
-	  printf("x_acceleration: %f, y_acceleration: %f, z_acceleration: %f\r\n", x_acceleration_si, y_acceleration_si, z_acceleration_si);
+		  uint16_t acceleration_raw[3];
+		  get_sensor_all_axes_raw_data(acceleration_raw);
+		  float x_acceleration_si = convert_to_SI(acceleration_raw[0]);
+		  float y_acceleration_si = convert_to_SI(acceleration_raw[1]);
+		  float z_acceleration_si = convert_to_SI(acceleration_raw[2]);
+
+
+		  if(first_time){
+			  first_time = 0;
+			  last_tick = HAL_GetTick();
+		  }
+		  else{
+			  uint32_t current_dt = current_tim2_clock - old_tim2_time;
+			  dt_max = (current_dt > dt_max)? current_dt: dt_max;
+			  dt_min = (current_dt > dt_min)? dt_min: current_dt;
+			  current_interrupt_count += 1;
+			  if((float)current_dt / 16000000 >= 0.1){
+				  ++gap_count;
+			  }
+		  }
+
+		  old_exti0_count = current_extio_count;
+		  old_tim2_time = current_tim2_clock;
+
+		  // think about why the cnt should in ISR not in here.
+		  // previous_clock = TIM2->CNT;
+	  }
 
     /* USER CODE END WHILE */
 
@@ -257,7 +323,7 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
   RCC_OscInitStruct.PLL.PLLM = 1;
-  RCC_OscInitStruct.PLL.PLLN = 10;
+  RCC_OscInitStruct.PLL.PLLN = 8;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV7;
   RCC_OscInitStruct.PLL.PLLQ = RCC_PLLQ_DIV2;
   RCC_OscInitStruct.PLL.PLLR = RCC_PLLR_DIV2;
@@ -272,10 +338,10 @@ void SystemClock_Config(void)
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV8;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_4) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_3) != HAL_OK)
   {
     Error_Handler();
   }
