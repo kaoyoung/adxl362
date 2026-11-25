@@ -42,6 +42,7 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 // adxl
+#define DEVID_AD 0x00
 #define STATUS 0x0B
 #define XDATA_L 0x0E
 #define SOFT_RESET 0x1F
@@ -56,9 +57,9 @@
 
 // sample data
 typedef struct {
-    int16_t x_axis;
-    int16_t y_axis;
-    int16_t z_axis;
+    volatile int16_t x_axis;
+    volatile int16_t y_axis;
+    volatile int16_t z_axis;
 } three_axis_data;
 
 // measure
@@ -106,6 +107,8 @@ volatile uint32_t last_spi_error;
 volatile uint32_t total_samples_cnt = 0;
 uint64_t poll_idle_cycle = 0;
 uint64_t poll_read_cycle = 0;
+uint64_t datainterrupt_idle_cycle = 0;
+volatile uint64_t datainterrupt_read_cycle = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -242,8 +245,30 @@ void set_ADXL_FIFO(){
 	writeADXLRegister(POWER_CTL, 0x02);	// make the device measure
 }
 
+// data interrupt
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
+	if(GPIO_Pin == GPIO_PIN_0){
+		++exti0_count;
+		// tim2_clock = TIM2->CNT;
+		uint32_t t0 = DWT->CYCCNT;
+		HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+		uint8_t raw_data[6];
+		burstRead_six_ADXLRegister(XDATA_L, raw_data);
+		fifo_latest_data.x_axis = ((uint16_t)(raw_data[0])) | ((uint16_t)(raw_data[1]) << 8);
+		fifo_latest_data.y_axis = ((uint16_t)(raw_data[2])) | ((uint16_t)(raw_data[3]) << 8);
+		fifo_latest_data.z_axis = ((uint16_t)(raw_data[4])) | ((uint16_t)(raw_data[5]) << 8);
+		HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+		total_samples_cnt++;
+		  
+		uint32_t dt = DWT->CYCCNT - t0;
+		datainterrupt_read_cycle += dt;
+	}
+}
 
 
+
+// FIFO + watermark
+/*
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 	if(GPIO_Pin == GPIO_PIN_0){
 		++exti0_count;
@@ -251,17 +276,13 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 		if(!spi_dma_busy){
 			spi_dma_busy = 1;
 			// HAL_Delay(1);
-			uint32_t start = TIM2->CNT;
-			while((TIM2->CNT - start) < 50*16) {
-				__NOP();
-			}
+			// uint32_t start = TIM2->CNT;
+			// while((TIM2->CNT - start) < 50*16) {__NOP();}
 
 
 			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
-			uint32_t t = TIM2->CNT;
-			while((TIM2->CNT - t) < 50*16) {
-				__NOP();
-			}
+			// uint32_t t = TIM2->CNT;
+			// while((TIM2->CNT - t) < 50*16) {__NOP();}
 			HAL_StatusTypeDef ret = HAL_SPI_TransmitReceive_DMA(&hspi2, spi_tx_buf, spi_rx_buf, DMA_TRANSFER_LEN);
 			if (ret != HAL_OK) {
 			    last_hal_status = ret;
@@ -275,26 +296,10 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 	}
 }
 
-/*
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
     if(hspi->Instance == SPI2){
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
-
-
-        uint32_t pushed = RB_WriteBatch(&fifo_rb, &spi_rx_buf[1], FIFO_WATERMARK_SAMPLES);
-        if(pushed < FIFO_WATERMARK_SAMPLES){
-            sw_rb_overflow_cnt++;
-        }
-        ++SPI_Count;
-    	spi_dma_busy = 0;
-    }
-}
-*/
-
-void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
-    if(hspi->Instance == SPI2){
-    	uint32_t t = TIM2->CNT;
-    	while ((TIM2->CNT - t) < 50*16) { }
+    	// uint32_t t = TIM2->CNT;
+    	// while ((TIM2->CNT - t) < 50*16) {__NOP();}
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
         uint32_t pushed = RB_WriteBatch(&fifo_rb, &spi_rx_buf[1], FIFO_WATERMARK_SAMPLES);
         if(pushed < FIFO_WATERMARK_SAMPLES){
@@ -305,6 +310,7 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
         spi_dma_busy = 0;
     }
 }
+*/
 
 void set_EXTI_Interupt(){
 	__HAL_RCC_SYSCFG_CLK_ENABLE();	// need to open the clock, why I initail it in CubeMx
@@ -408,37 +414,25 @@ int main(void)
   writeADXLRegister(0x1F,  0x52);	// reset the ADXL362
   HAL_Delay(1);						// reset needs at lest 0.5ms
 
-  set_ADXL_polling();
-  // set_ADXL_INT1_dataReady();		// set_ADXL_INT1_dataReady();
+  // set_ADXL_polling();
+  set_ADXL_INT1_dataReady();		// set_ADXL_INT1_dataReady();
   // set_ADXL_FIFO();
+  uint8_t dummy[6];
+  burstRead_six_ADXLRegister(XDATA_L, dummy);
 
 
-  uint32_t old_exti0_count = exti0_count;
-  uint16_t acceleration_raw[3];
-  get_sensor_all_axes_raw_data(acceleration_raw);
+  // uint32_t old_tim2_time = tim2_clock;
+  // HAL_TIM_Base_Start(&htim2);
 
 
-  uint32_t old_tim2_time = tim2_clock;
-  HAL_TIM_Base_Start(&htim2);
 
-
-  uint32_t previous_interrupt_count = 0;
-  uint32_t current_interrupt_count = 0;
-  uint32_t dt_max = 0;
-  uint32_t dt_min = 0xFFFFFFFF;
-  uint32_t gap_count = 0;
-  uint8_t first_time = 1;
-
-  uint8_t expected_axis = 0; // x: 0, y: 1, z: 2
-  uint32_t last_print_tick = HAL_GetTick();
-  uint32_t prev_exti_cnt = 0;
-  uint16_t debug_prev_value = 0;
 
   DWT_Init();
   uint32_t last_tick = HAL_GetTick();
   while (1)
   {
 	  // polling
+	  /*
 	  uint32_t t0 = DWT->CYCCNT;
 	  uint8_t state = readADXLRegister(STATUS);
 
@@ -459,61 +453,14 @@ int main(void)
 		  uint32_t dt = DWT->CYCCNT - t0;
 		  poll_idle_cycle += dt;
 	  }
-
-
-	  if(HAL_GetTick() - last_tick >= MEASURE_WINDOW_MS){
-	  	uint32_t tot = total_samples_cnt;
-		uint64_t idle_cycle = poll_idle_cycle;
-		uint64_t read_cycle = poll_read_cycle;
-		total_samples_cnt = 0; poll_idle_cycle = 0; poll_read_cycle = 0;
-
-		uint64_t total_cyc = (uint64_t)SystemCoreClock * MEASURE_WINDOW_MS / 1000U;
-		uint32_t load  = (uint32_t)((uint64_t)read_cycle * 10000U / total_cyc);   // with two digit accurate
-        uint32_t waste = (uint32_t)((uint64_t)idle_cycle * 10000U / total_cyc);
-	  	last_tick += MEASURE_WINDOW_MS;
-	  	printf("%lu, %lu, %lu\r\n", tot, load, waste );
-	  }
-
-	  mimicCPUBusy(BUSY_MS);
-
-	  /*
-	  // EXTI->SWIER1 |= EXTI_SWIER1_SWI0;
-	  if(exti0_count != old_exti0_count){
-		  // EXTI->IMR1 &= ~EXTI_IMR1_IM0; can i use this approach
-		  __asm__ __volatile__ ("CPSID i");
-		  uint32_t current_tim2_clock = tim2_clock;   // why tim2_clock should in ISR
-		  uint32_t current_extio_count = exti0_count;
-		  __asm__ __volatile__ ("CPSIE i");
-		  // EXTI->IMR1 |= EXTI_IMR1_IM0; can i use this approach
-
-		  uint16_t acceleration_raw[3];
-		  get_sensor_all_axes_raw_data(acceleration_raw);
-		  float x_acceleration_si = convert_to_SI(acceleration_raw[0]);
-		  float y_acceleration_si = convert_to_SI(acceleration_raw[1]);
-		  float z_acceleration_si = convert_to_SI(acceleration_raw[2]);
-
-
-		  if(first_time){
-			  first_time = 0;
-			  last_tick = HAL_GetTick();
-		  }
-		  else{
-			  uint32_t current_dt = current_tim2_clock - old_tim2_time;
-			  dt_max = (current_dt > dt_max)? current_dt: dt_max;
-			  dt_min = (current_dt > dt_min)? dt_min: current_dt;
-			  current_interrupt_count += 1;
-			  if((float)current_dt / 16000000 >= 0.1){
-				  ++gap_count;
-			  }
-		  }
-
-		  old_exti0_count = current_extio_count;
-		  old_tim2_time = current_tim2_clock;
-
-		  // think about why the cnt should in ISR not in here.
-		  // previous_clock = TIM2->CNT;
-	  }
 	  */
+
+	  // data-interupt
+	  // EXTI->SWIER1 |= EXTI_SWIER1_SWI0;
+	  uint32_t t0 = DWT->CYCCNT;	
+	  uint32_t dt = DWT->CYCCNT - t0;
+	  datainterrupt_idle_cycle += dt;
+
 
 	  /* read data from the Ring Buffer in adxl362 */
 	  /*
@@ -569,6 +516,24 @@ int main(void)
 	              (int16_t)fifo_latest_data.z_axis);
 	  }
 	  */
+
+	  if(HAL_GetTick() - last_tick >= MEASURE_WINDOW_MS){
+		  __asm__ __volatile__ ("CPSID i");
+		  uint32_t tot = total_samples_cnt;
+		  uint64_t idle_cycle = datainterrupt_idle_cycle;
+		  uint64_t read_cycle = datainterrupt_read_cycle;
+		  uint32_t old_exit0_count = exti0_count;
+		  total_samples_cnt = 0; datainterrupt_idle_cycle = 0; datainterrupt_read_cycle = 0; exti0_count = 0;
+		  __asm__ __volatile__ ("CPSIE i");
+
+		  uint64_t total_cyc = (uint64_t)SystemCoreClock * MEASURE_WINDOW_MS / 1000U;
+		  uint32_t load  = (uint32_t)((uint64_t)read_cycle * 10000U / total_cyc);   // with two digit accurate
+          uint32_t waste = (uint32_t)((uint64_t)idle_cycle * 10000U / total_cyc);
+	  	  last_tick += MEASURE_WINDOW_MS;
+	  	  printf("%lu, %lu, %lu, %lu\r\n", tot, old_exit0_count, load, waste);
+	  }
+
+	  mimicCPUBusy(BUSY_MS);
 
     /* USER CODE END WHILE */
 
