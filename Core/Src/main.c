@@ -79,7 +79,6 @@ typedef struct {
 // adxl
 uint8_t spi_tx_buf[DMA_TRANSFER_LEN] = {0x0D};
 uint8_t spi_rx_buf[DMA_TRANSFER_LEN] = {0};
-volatile uint8_t spi_dma_busy = 0;
 
 // interupt related
 volatile uint32_t exti0_count = 0;
@@ -87,6 +86,7 @@ volatile uint32_t tim2_clock = 0;
 
 // SPI related
 volatile uint32_t SPI_Count = 0;
+volatile uint8_t spi_dma_busy = 0;
 
 // ring buffer
 RingBuffer_t fifo_rb = {0};
@@ -102,6 +102,8 @@ volatile uint32_t fifo_overflow_cnt = 0;
 volatile HAL_StatusTypeDef last_hal_status;
 volatile HAL_SPI_StateTypeDef last_spi_state;
 volatile uint32_t last_spi_error;
+volatile uint32_t spi_start_fail_cnt = 0;
+volatile uint32_t exit_busy_skip_cnt = 0;
 
 // measure
 volatile uint32_t total_samples_cnt = 0;
@@ -109,6 +111,11 @@ uint64_t poll_idle_cycle = 0;
 uint64_t poll_read_cycle = 0;
 uint64_t datainterrupt_idle_cycle = 0;
 volatile uint64_t datainterrupt_read_cycle = 0;
+volatile uint64_t fifowatermark_read_cycle = 0;
+volatile uint64_t fifowatermark_idle_cycle = 0;
+volatile uint32_t misalign_drop_entries = 0;
+volatile uint32_t rb_overflow_entries = 0;
+uint64_t parse_cycle = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -246,6 +253,7 @@ void set_ADXL_FIFO(){
 }
 
 // data interrupt
+/*
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 	if(GPIO_Pin == GPIO_PIN_0){
 		++exti0_count;
@@ -264,15 +272,15 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 		datainterrupt_read_cycle += dt;
 	}
 }
+*/
 
 
 
 // FIFO + watermark
-/*
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
-	if(GPIO_Pin == GPIO_PIN_0){
+	if(GPIO_Pin == GPIO_PIN_0){		
+		uint32_t t0 = DWT->CYCCNT;
 		++exti0_count;
-		tim2_clock = TIM2->CNT;
 		if(!spi_dma_busy){
 			spi_dma_busy = 1;
 			// HAL_Delay(1);
@@ -283,16 +291,19 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 			// uint32_t t = TIM2->CNT;
 			// while((TIM2->CNT - t) < 50*16) {__NOP();}
-			HAL_StatusTypeDef ret = HAL_SPI_TransmitReceive_DMA(&hspi2, spi_tx_buf, spi_rx_buf, DMA_TRANSFER_LEN);
-			if (ret != HAL_OK) {
-			    last_hal_status = ret;
-			    last_spi_state  = hspi2.State;
-			    last_spi_error  = hspi2.ErrorCode;
 
+			if(HAL_SPI_TransmitReceive_DMA(&hspi2, spi_tx_buf, spi_rx_buf, DMA_TRANSFER_LEN) != HAL_OK) {
 			    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 				spi_dma_busy = 0;
-			}
-		 }
+				spi_start_fail_cnt++;
+			}			
+		}
+		else{
+				exit_busy_skip_cnt++; 
+		}
+		
+		uint32_t dt = DWT->CYCCNT - t0;
+		fifowatermark_read_cycle += DWT->CYCCNT - t0;
 	}
 }
 
@@ -300,18 +311,30 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
     if(hspi->Instance == SPI2){
     	// uint32_t t = TIM2->CNT;
     	// while ((TIM2->CNT - t) < 50*16) {__NOP();}
+		uint32_t t0 = DWT->CYCCNT;
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
-        uint32_t pushed = RB_WriteBatch(&fifo_rb, &spi_rx_buf[1], FIFO_WATERMARK_SAMPLES);
-        if(pushed < FIFO_WATERMARK_SAMPLES){
-        	sw_rb_overflow_cnt++;
-
-        }
+        RB_WriteState st = RB_WriteBatch(&fifo_rb, &spi_rx_buf[1], FIFO_WATERMARK_SAMPLES);
+        misalign_drop_entries += st.misaligned;
+        rb_overflow_entries   += st.overflow;
         ++SPI_Count;
         spi_dma_busy = 0;
+
+		if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_SET) {
+            __HAL_GPIO_EXTI_GENERATE_SWIT(GPIO_PIN_0);
+        }
+        fifowatermark_read_cycle += DWT->CYCCNT - t0;
     }
 }
-*/
 
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi){
+    if (hspi->Instance == SPI2) {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+        spi_dma_busy = 0;
+        // spi_error_cnt++;
+    }
+}
+
+/*
 void set_EXTI_Interupt(){
 	__HAL_RCC_SYSCFG_CLK_ENABLE();	// need to open the clock, why I initail it in CubeMx
 	SYSCFG->EXTICR[0] &= ~SYSCFG_EXTICR1_EXTI0_Msk;
@@ -322,6 +345,7 @@ void set_EXTI_Interupt(){
 	NVIC_EnableIRQ(EXTI0_IRQn); // must add
 	// NVIC_SetPriority(EXTI0_IRQn, 5);
 }
+*/
 
 
 void get_sensor_all_axes_raw_data(uint16_t xyz_raw_data[3]){
@@ -415,10 +439,13 @@ int main(void)
   HAL_Delay(1);						// reset needs at lest 0.5ms
 
   // set_ADXL_polling();
-  set_ADXL_INT1_dataReady();		// set_ADXL_INT1_dataReady();
-  // set_ADXL_FIFO();
-  uint8_t dummy[6];
-  burstRead_six_ADXLRegister(XDATA_L, dummy);
+
+  // set_ADXL_INT1_dataReady();		// set_ADXL_INT1_dataReady();
+  // uint8_t dummy[6];
+  // burstRead_six_ADXLRegister(XDATA_L, dummy);
+
+  set_ADXL_FIFO();
+  
 
 
   // uint32_t old_tim2_time = tim2_clock;
@@ -428,7 +455,11 @@ int main(void)
 
 
   DWT_Init();
+  if(HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_SET) {
+    __HAL_GPIO_EXTI_GENERATE_SWIT(GPIO_PIN_0);    
+  }
   uint32_t last_tick = HAL_GetTick();
+
   while (1)
   {
 	  // polling
@@ -457,38 +488,30 @@ int main(void)
 
 	  // data-interupt
 	  // EXTI->SWIER1 |= EXTI_SWIER1_SWI0;
+	  /*
 	  uint32_t t0 = DWT->CYCCNT;	
 	  uint32_t dt = DWT->CYCCNT - t0;
 	  datainterrupt_idle_cycle += dt;
+	  */
 
 
 	  /* read data from the Ring Buffer in adxl362 */
-	  /*
 	  uint16_t raw_data;
-	  uint32_t tail_index;
+	  bool is_read = false;
+	  uint32_t t0 = DWT->CYCCNT;
 	  while (RB_Pop(&fifo_rb, &raw_data)){
 		  uint8_t axis = (raw_data >> 14) & 0x03;          //	axis  bit
 		  int16_t accel_raw = (int16_t)(raw_data << 2) >> 2; // sign extend to 16bit
 
-
-		  if (axis != expected_axis){
-			  // printf("expected_axis: %hu, axis: %hu, raw_data: %hu, tail_index: %lu\r\n", expected_axis, axis, raw_data, tail_index);
-			  axis_sync_err_cnt++;
-			  expected_axis = (axis + 1U) % 3U;
-		  }
-		  else{
-			  expected_axis = (expected_axis + 1U) % 3U;
-		  }
-		  debug_prev_value = raw_data;
-
-
 		  // update three axis data
 		  if (axis == 0U)      fifo_latest_data.x_axis = accel_raw;
 		  else if (axis == 1U) fifo_latest_data.y_axis = accel_raw;
-		  else if (axis == 2U) fifo_latest_data.z_axis = accel_raw;
-		  total_samples_cnt++;
+		  else if (axis == 2U) {fifo_latest_data.z_axis = accel_raw; total_samples_cnt += 1;}
+
+		  is_read = true;
 	  }
-	  */
+	  if(is_read) parse_cycle += DWT->CYCCNT - t0;
+
 
 	  // handle FIFO_OVERRUN
 	  /*
@@ -520,17 +543,18 @@ int main(void)
 	  if(HAL_GetTick() - last_tick >= MEASURE_WINDOW_MS){
 		  __asm__ __volatile__ ("CPSID i");
 		  uint32_t tot = total_samples_cnt;
-		  uint64_t idle_cycle = datainterrupt_idle_cycle;
-		  uint64_t read_cycle = datainterrupt_read_cycle;
+		  uint64_t idle_cycle = fifowatermark_idle_cycle;
+		  uint64_t read_cycle = fifowatermark_read_cycle;
+		  uint64_t old_parse_cycle = parse_cycle;
 		  uint32_t old_exit0_count = exti0_count;
-		  total_samples_cnt = 0; datainterrupt_idle_cycle = 0; datainterrupt_read_cycle = 0; exti0_count = 0;
+		  total_samples_cnt = 0; fifowatermark_idle_cycle = 0; fifowatermark_read_cycle = 0; exti0_count = 0; parse_cycle = 0;
 		  __asm__ __volatile__ ("CPSIE i");
 
 		  uint64_t total_cyc = (uint64_t)SystemCoreClock * MEASURE_WINDOW_MS / 1000U;
-		  uint32_t load  = (uint32_t)((uint64_t)read_cycle * 10000U / total_cyc);   // with two digit accurate
+		  uint32_t load  = (uint32_t)(((uint64_t)read_cycle + (uint64_t)old_parse_cycle) * 10000U / total_cyc);   // with two digit accurate
           uint32_t waste = (uint32_t)((uint64_t)idle_cycle * 10000U / total_cyc);
 	  	  last_tick += MEASURE_WINDOW_MS;
-	  	  printf("%lu, %lu, %lu, %lu\r\n", tot, old_exit0_count, load, waste);
+	  	  printf("%lu, %lu, %lu, %lu, %lu, %lu, %lu\r\n", tot, old_exit0_count, load, waste, misalign_drop_entries, rb_overflow_entries, exit_busy_skip_cnt);
 	  }
 
 	  mimicCPUBusy(BUSY_MS);
@@ -594,6 +618,28 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 
 /* USER CODE END 4 */
+
+/**
+  * @brief  Period elapsed callback in non blocking mode
+  * @note   This function is called  when TIM7 interrupt took place, inside
+  * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
+  * a global variable "uwTick" used as application time base.
+  * @param  htim : TIM handle
+  * @retval None
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* USER CODE BEGIN Callback 0 */
+
+  /* USER CODE END Callback 0 */
+  if (htim->Instance == TIM7)
+  {
+    HAL_IncTick();
+  }
+  /* USER CODE BEGIN Callback 1 */
+
+  /* USER CODE END Callback 1 */
+}
 
 /**
   * @brief  This function is executed in case of error occurrence.

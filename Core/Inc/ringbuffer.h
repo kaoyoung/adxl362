@@ -20,7 +20,13 @@ typedef struct {
     volatile uint32_t tail;
 } RingBuffer_t;
 
-uint32_t RB_WriteBatch(RingBuffer_t *rb, const uint8_t *raw_bytes, uint32_t sample_count);
+typedef struct{
+    uint32_t written;
+    uint32_t misaligned;
+    uint32_t overflow;
+} RB_WriteState;
+
+RB_WriteState RB_WriteBatch(RingBuffer_t *rb, const uint8_t *raw_bytes, uint32_t sample_count);
 bool RB_Pop(RingBuffer_t *rb, uint16_t *out_sample);
 void RB_Clear(RingBuffer_t *rb); // Consumer only
 

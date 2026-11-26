@@ -6,27 +6,50 @@
  */
 #include "cmsis_compiler.h"
 #include "ringbuffer.h"
-uint32_t RB_WriteBatch(RingBuffer_t *rb, const uint8_t *raw_bytes, uint32_t sample_count){
+RB_WriteState RB_WriteBatch(RingBuffer_t *rb, const uint8_t *raw_bytes, uint32_t sample_count){
+	RB_WriteState st = {0, 0, 0};
 	uint32_t head = rb->head;
 	uint32_t tail = rb->tail;
 	__DMB();
 
 	uint32_t free_space = RingBufferSize - (head - tail);
 	uint32_t write_count = free_space > sample_count? sample_count: free_space;
-
-	uint32_t start_index = 0;
-	for(;start_index < write_count; start_index += 3){
-		if((raw_bytes[2*start_index + 1] >> 6) == 0){
-			break;
+	uint16_t x_data, y_data, z_data;
+	for(uint32_t i=0; i<write_count; i+=3){
+		bool isValidTuple = (write_count - i) >= 3;
+		for(int j=i; j<i+3 && isValidTuple; ++j){
+			switch (j % 3){
+				case 0:
+					if(((uint8_t)raw_bytes[2*j + 1] >> 6) != 0U)	isValidTuple = false;
+					else x_data = (uint16_t)raw_bytes[2*j] | ((uint16_t)(raw_bytes[2*j + 1]) << 8);
+					break;
+				case 1:
+					if(((uint8_t)raw_bytes[2*j + 1] >> 6) != 1U)	isValidTuple = false;
+					else y_data = (uint16_t)raw_bytes[2*j] | ((uint16_t)(raw_bytes[2*j + 1]) << 8);
+					break;
+					break;
+				case 2:
+					if(((uint8_t)raw_bytes[2*j + 1] >> 6) != 2U)	isValidTuple = false;
+					else z_data = (uint16_t)raw_bytes[2*j] | ((uint16_t)(raw_bytes[2*j + 1]) << 8);
+					break;
+					break;
+				default:
+					break;
+			}
 		}
+		if(isValidTuple){	
+			rb->buffer[(head + st.written) & RingBufferMask] = x_data;
+			rb->buffer[(head + st.written + 1U) & RingBufferMask] = y_data;
+			rb->buffer[(head + st.written + 2U) & RingBufferMask] = z_data;
+			st.written += 3;
+		}
+		else	st.misaligned += 3;
 	}
-	for(uint32_t i=start_index; i<write_count; ++i){
-		rb->buffer[(head + i) & RingBufferMask] = (uint16_t)raw_bytes[2*i] | ((uint16_t)(raw_bytes[2*i + 1]) << 8);
-	}
+	st.overflow = sample_count - write_count;
 
 	__DMB();
-	rb->head = head + (write_count - start_index);
-	return (write_count - start_index);
+	rb->head = head + st.written;
+	return st;
 }
 
 
