@@ -27,11 +27,9 @@ RB_WriteState RB_WriteBatch(RingBuffer_t *rb, const uint8_t *raw_bytes, uint32_t
 					if(((uint8_t)raw_bytes[2*j + 1] >> 6) != 1U)	isValidTuple = false;
 					else y_data = (uint16_t)raw_bytes[2*j] | ((uint16_t)(raw_bytes[2*j + 1]) << 8);
 					break;
-					break;
 				case 2:
 					if(((uint8_t)raw_bytes[2*j + 1] >> 6) != 2U)	isValidTuple = false;
 					else z_data = (uint16_t)raw_bytes[2*j] | ((uint16_t)(raw_bytes[2*j + 1]) << 8);
-					break;
 					break;
 				default:
 					break;

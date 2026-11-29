@@ -33,6 +33,7 @@ extern "C" {
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "ringbuffer.h"
 /* USER CODE END Includes */
 
 /* Exported types ------------------------------------------------------------*/
@@ -57,6 +58,7 @@ extern volatile uint8_t spi_dma_busy;
 
 // sample_data
 extern ThreeAxisData_t fifo_latest_data;
+extern RingBuffer_t fifo_rb;
 
 // meauser
 extern volatile uint32_t total_samples_cnt;
@@ -94,26 +96,15 @@ void set_ADXL_MOTION_FIFO(void);
 #define SWO_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
-#define DEVID_AD 0x00
-#define STATUS 0x0B
-#define XDATA_L 0x0E
-#define SOFT_RESET 0x1F
-#define THRESH_ACT_L 0x20
-#define THRESH_ACT_H 0x21
-#define TIME_ACT 0x22
-#define THRESH_INACT_L 0X23
-#define THRESH_INACT_H 0x24
-#define TIME_INACT_L 0x25
-#define TIME_INACT_H 0x26
-#define ACT_INACT_CTL 0x27
-#define FIFO_CONTROL 0x28
-#define FIFO_SAMPLES 0x29
-#define INTMAP1 0x2A
-#define INTMAP2 0X2B
-#define FILTER_CTL 0x2C
-#define POWER_CTL 0x2D
 #define FIFO_WATERMARK_SAMPLES  150
 #define DMA_TRANSFER_LEN	(1 + FIFO_WATERMARK_SAMPLES * 2)
+
+// debug
+extern volatile HAL_StatusTypeDef last_hal_status;
+extern volatile HAL_SPI_StateTypeDef last_spi_state;
+extern volatile uint32_t last_spi_error;
+extern volatile uint32_t spi_start_fail_cnt;
+extern volatile uint32_t exit_busy_skip_cnt;
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

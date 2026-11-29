@@ -61,6 +61,7 @@ TaskHandle_t xSensorTaskHandle  = NULL;
 TaskHandle_t xProcessTaskHandle = NULL;
 QueueHandle_t xSampleQueue      = NULL;
 RingBuffer_t fifo_rb = {0};
+ThreeAxisData_t fifo_latest_data = {0};
 volatile uint8_t spi_dma_busy;
 volatile uint32_t total_samples_cnt = 0;
 volatile uint32_t queue_drop_cnt = 0;
@@ -167,8 +168,11 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 			if(HAL_SPI_TransmitReceive_DMA(&hspi2, spi_tx_buf, spi_rx_buf, DMA_TRANSFER_LEN) != HAL_OK) {
 			    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 				spi_dma_busy = 0;
-				// spi_start_fail_cnt++;
+				spi_start_fail_cnt++;
 			}			
+		}
+		else{
+			++exit_busy_skip_cnt;
 		}
 	}    
 }
@@ -177,6 +181,7 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
     if(hspi->Instance == SPI2){
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
         RB_WriteState st = RB_WriteBatch(&fifo_rb, &spi_rx_buf[1], FIFO_WATERMARK_SAMPLES);
+
         // misalign_drop_entries += st.misaligned;
         // rb_overflow_entries   += st.overflow;
         spi_dma_busy = 0;
@@ -200,7 +205,7 @@ void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi){
 
 void vSensorTask(void *pvParameters){
     writeADXLRegister(0x1F,  0x52);	// reset the ADXL362
-    vTaskDelay(pdMS_TO_TICKS(1));   // reset needs at lest 0.5ms
+    vTaskDelay(pdMS_TO_TICKS(5));   // reset needs at lest 0.5ms
 
     set_ADXL_FIFO();
 
@@ -236,7 +241,6 @@ void vSensorTask(void *pvParameters){
 }
 
 void vProcessTask(void *pvParameters){
-	char msg[128];
 	ThreeAxisData_t rx_sample = {0};
 
 	TickType_t window_start_tick = xTaskGetTickCount();
@@ -267,7 +271,7 @@ void vProcessTask(void *pvParameters){
                 rms_mg = sqrtf((float)(sum_sq_dyn / window_samples));
             }
         
-    	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | Drops=%lu\r\n",    	                               
+    	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | Drops=%lu\r\n",
                 window_samples, rms_mg, window_peak_mg, total_samples_cnt, queue_drop_cnt);
     	   
     	    window_start_tick = now_tick;
