@@ -19,6 +19,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 #include "dma.h"
 #include "spi.h"
 #include "tim.h"
@@ -36,35 +37,15 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-// adxl
-#define DEVID_AD 0x00
-#define STATUS 0x0B
-#define XDATA_L 0x0E
-#define SOFT_RESET 0x1F
-#define FIFO_CONTROL 0x28
-#define FIFO_SAMPLES 0x29
-#define INTMAP1 0x2A
-#define FILTER_CTL 0x2C
-#define POWER_CTL 0x2D
-#define FIFO_WATERMARK_SAMPLES  150
-#define DMA_TRANSFER_LEN	(1 + FIFO_WATERMARK_SAMPLES * 2)
-
-
-// sample data
-typedef struct {
-    volatile int16_t x_axis;
-    volatile int16_t y_axis;
-    volatile int16_t z_axis;
-} three_axis_data;
-
 // measure
 #define MEASURE_WINDOW_MS 60000U
 #define BUSY_MS 5U
+
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -84,16 +65,12 @@ uint8_t spi_rx_buf[DMA_TRANSFER_LEN] = {0};
 volatile uint32_t exti0_count = 0;
 volatile uint32_t tim2_clock = 0;
 
-// SPI related
-volatile uint32_t SPI_Count = 0;
-volatile uint8_t spi_dma_busy = 0;
-
 // ring buffer
-RingBuffer_t fifo_rb = {0};
+// RingBuffer_t fifo_rb = {0};
 uint32_t sw_rb_overflow_cnt = 0;
 
 // while variable
-three_axis_data fifo_latest_data = {0};
+// ThreeAxisData_t fifo_latest_data = {0};
 volatile uint32_t axis_sync_err_cnt = 0;
 volatile uint32_t fifo_overflow_cnt = 0;
 
@@ -106,7 +83,7 @@ volatile uint32_t spi_start_fail_cnt = 0;
 volatile uint32_t exit_busy_skip_cnt = 0;
 
 // measure
-volatile uint32_t total_samples_cnt = 0;
+// volatile uint32_t total_samples_cnt = 0;
 uint64_t poll_idle_cycle = 0;
 uint64_t poll_read_cycle = 0;
 uint64_t datainterrupt_idle_cycle = 0;
@@ -120,14 +97,13 @@ uint64_t parse_cycle = 0;
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
+void MX_FREERTOS_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
-/* debug */
 static uint8_t SPI_TransferByte(SPI_HandleTypeDef *hspi, uint8_t data){
 
 	(hspi->Instance)->CR1 |= SPI_CR1_SPE;	// enable SPI
@@ -187,7 +163,7 @@ int __io_putchar(int ch){
 	return 0;
 }
 
-void DWT_Init(){
+void DWT_Init(void){
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CYCCNT = 0;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
@@ -202,7 +178,7 @@ void mimicCPUBusy(uint32_t ms){
 void writeADXLRegister(int register_location, int register_value){
 	uint8_t pbufer[3] = {0x0A,register_location, register_value};
 	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
-	HAL_SPI_Transmit(&hspi2, (const uint8_t *)pbufer, 3, 10);
+	my_SPI_Transmit(&hspi2, (const uint8_t *)pbufer, 3, 10);
 	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 }
 
@@ -210,9 +186,9 @@ uint8_t readADXLRegister(uint8_t reg_addr){
     uint8_t tx[3] = {0x0B, reg_addr, 0x00};
     uint8_t rx[3] = {0};
 
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
-    HAL_SPI_TransmitReceive(&hspi2, tx, rx, 3, 10);
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+    my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+    my_SPI_TransmitReceive(&hspi2, tx, rx, 3, 10);
+    my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 
     return rx[2];
 }
@@ -221,35 +197,64 @@ void burstRead_six_ADXLRegister(uint8_t reg_addr, uint8_t *raw_data){
     uint8_t tx[8] = {0x0B, reg_addr, 0, 0, 0, 0, 0, 0};
     uint8_t rx[8] = {0};
 
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
-    HAL_SPI_TransmitReceive(&hspi2, tx, rx, 8, 10);
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+    my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+    my_SPI_TransmitReceive(&hspi2, tx, rx, 8, 10);
+    my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 
 	for(int i=2; i<8; ++i){
 		raw_data[i-2] = rx[i];
 	}
 }
 
-void set_ADXL_polling(){
+void set_ADXL_polling(void){
 	writeADXLRegister(POWER_CTL, 0x00);	// make the device standby
 	writeADXLRegister(FILTER_CTL, 0x15);	// set FILTER_CTL: +-2g, 400hz
 	writeADXLRegister(POWER_CTL, 0x02);	// make the device measure
 }
 
-void set_ADXL_INT1_dataReady(){
+void set_ADXL_INT1_dataReady(void){
 	writeADXLRegister(POWER_CTL, 0x00);	// make the device standby
 	writeADXLRegister(FILTER_CTL, 0x15);	// set FILTER_CTL: +-2g, 400hz
 	writeADXLRegister(INTMAP1, 0x01);	// set INTMAP1
 	writeADXLRegister(POWER_CTL, 0x02);	// make the device measure
 }
 
-void set_ADXL_FIFO(){
+void set_ADXL_FIFO(void){
 	writeADXLRegister(POWER_CTL, 0x00);	// make the device standby
 	writeADXLRegister(FILTER_CTL, 0x15);	// set FILTER_CTL: +-2g, 400hz
 	writeADXLRegister(INTMAP1, 0x04);	// set INTMAP1: set FIFO_WATERMARK
 	writeADXLRegister(FIFO_SAMPLES, 0x2C);	// set FIFO SAMPLES: ~60(32+16+8+4)~ , 300(256+(32+8+4))
 	writeADXLRegister(FIFO_CONTROL, 0x0A);	// set FIFO_CONTROL: AH + no record temp + stream mode
 	writeADXLRegister(POWER_CTL, 0x02);	// make the device measure
+}
+
+void set_ADXL_MOTION_FIFO(void)
+{
+    writeADXLRegister(POWER_CTL, 0x00);	// make the device standby
+	writeADXLRegister(FILTER_CTL, 0x15);	// set FILTER_CTL: +-2g, 400hz
+
+    // Activity: 500mg, 100ms(40/400hz)
+    writeADXLRegister(THRESH_ACT_L, 0xF4);
+    writeADXLRegister(THRESH_ACT_H, 0x01);
+    writeADXLRegister(TIME_ACT, 0x28);
+
+    // Inactivity: 100mg, 2s(800/400hz)
+    writeADXLRegister(THRESH_INACT_L, 0x64);
+    writeADXLRegister(THRESH_INACT_H, 0x00);
+    writeADXLRegister(TIME_INACT_L, 0x20);
+    writeADXLRegister(TIME_INACT_H, 0x03);
+
+    
+    writeADXLRegister(ACT_INACT_CTL, 0x3F); // loop mode + act/inac en and ref
+
+    writeADXLRegister(FIFO_SAMPLES, 0x2C);	// set FIFO SAMPLES: ~60(32+16+8+4)~ , 300(256+(32+8+4))
+	writeADXLRegister(FIFO_CONTROL, 0x0A);	// set FIFO_CONTROL: AH + no record temp + stream mode
+    
+	
+    writeADXLRegister(INTMAP1, 0x04);	// set INTMAP1: set FIFO_WATERMARK
+    writeADXLRegister(INTMAP2, 0x40);   // set INTMAP2: set awake
+
+    writeADXLRegister(POWER_CTL, 0x06); // make the device measure and autosleep
 }
 
 // data interrupt
@@ -288,12 +293,12 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 			// while((TIM2->CNT - start) < 50*16) {__NOP();}
 
 
-			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+			my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 			// uint32_t t = TIM2->CNT;
 			// while((TIM2->CNT - t) < 50*16) {__NOP();}
 
-			if(HAL_SPI_TransmitReceive_DMA(&hspi2, spi_tx_buf, spi_rx_buf, DMA_TRANSFER_LEN) != HAL_OK) {
-			    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+			if(my_SPI_TransmitReceive_DMA(&hspi2, spi_tx_buf, spi_rx_buf, DMA_TRANSFER_LEN) != HAL_OK) {
+			    my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 				spi_dma_busy = 0;
 				spi_start_fail_cnt++;
 			}			
@@ -312,14 +317,14 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
     	// uint32_t t = TIM2->CNT;
     	// while ((TIM2->CNT - t) < 50*16) {__NOP();}
 		uint32_t t0 = DWT->CYCCNT;
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+        my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
         RB_WriteState st = RB_WriteBatch(&fifo_rb, &spi_rx_buf[1], FIFO_WATERMARK_SAMPLES);
         misalign_drop_entries += st.misaligned;
         rb_overflow_entries   += st.overflow;
         ++SPI_Count;
         spi_dma_busy = 0;
 
-		if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_SET) {
+		if (my_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_SET) {
             __HAL_GPIO_EXTI_GENERATE_SWIT(GPIO_PIN_0);
         }
         fifowatermark_read_cycle += DWT->CYCCNT - t0;
@@ -328,7 +333,7 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
 
 void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi){
     if (hspi->Instance == SPI2) {
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+        my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
         spi_dma_busy = 0;
         // spi_error_cnt++;
     }
@@ -351,12 +356,12 @@ void set_EXTI_Interupt(){
 void get_sensor_all_axes_raw_data(uint16_t xyz_raw_data[3]){
 	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 	uint8_t spiCommand = 0x0B;
-	HAL_SPI_Transmit(&hspi2, &spiCommand, 1, 10);
+	my_SPI_Transmit(&hspi2, &spiCommand, 1, 10);
 
 	uint8_t axis_register = 0x0E; 	// the address of XDATA_L
 	uint8_t axis_raw[6];
-	HAL_SPI_Transmit(&hspi2, &axis_register, 1, 10);
-	HAL_SPI_Receive(&hspi2, axis_raw, 6, 10);	// burst read
+	my_SPI_Transmit(&hspi2, &axis_register, 1, 10);
+	my_SPI_Receive(&hspi2, axis_raw, 6, 10);	// burst read
 	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 
 	for(int i=0; i<3; ++i){
@@ -380,8 +385,6 @@ uint8_t get_sensor_IDRegister(){
 	return returnValue;
 }
 */
-
-
 
 float convert_to_SI(int16_t register_data){
 	return register_data * 0.001f * 9.8;
@@ -429,9 +432,18 @@ int main(void)
 
   /* USER CODE END 2 */
 
+  /* Init scheduler */
+  osKernelInitialize();  /* Call init function for freertos objects (in cmsis_os2.c) */
+  MX_FREERTOS_Init();
+
   /* USER CODE BEGIN BSP */
 
   /* USER CODE END BSP */
+
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
@@ -450,8 +462,6 @@ int main(void)
 
   // uint32_t old_tim2_time = tim2_clock;
   // HAL_TIM_Base_Start(&htim2);
-
-
 
 
   DWT_Init();
@@ -511,7 +521,6 @@ int main(void)
 		  is_read = true;
 	  }
 	  if(is_read) parse_cycle += DWT->CYCCNT - t0;
-
 
 	  // handle FIFO_OVERRUN
 	  /*
