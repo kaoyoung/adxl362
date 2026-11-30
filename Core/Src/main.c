@@ -28,6 +28,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "adxl362.h"
 #include <stm32l4xx_ll_rcc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,6 +82,7 @@ volatile HAL_SPI_StateTypeDef last_spi_state;
 volatile uint32_t last_spi_error;
 volatile uint32_t spi_start_fail_cnt = 0;
 volatile uint32_t exit_busy_skip_cnt = 0;
+volatile uint32_t spi_error_cnt = 0;
 
 // measure
 // volatile uint32_t total_samples_cnt = 0;
@@ -256,7 +258,7 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  writeADXLRegister(0x1F,  0x52);	// reset the ADXL362
+  write_ADXL_Register(0x1F,  0x52);	// reset the ADXL362
   HAL_Delay(1);						// reset needs at lest 0.5ms
 
   // set_ADXL_polling();

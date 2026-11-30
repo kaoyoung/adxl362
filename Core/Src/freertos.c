@@ -30,6 +30,7 @@
 #include "usart.h"
 #include "ringbuffer.h"
 #include "semphr.h"
+#include "adxl362.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdio.h>
@@ -65,6 +66,12 @@ ThreeAxisData_t fifo_latest_data = {0};
 volatile uint8_t spi_dma_busy;
 volatile uint32_t total_samples_cnt = 0;
 volatile uint32_t queue_drop_cnt = 0;
+volatile uint32_t exti_cnt = 0;
+
+// debug
+static uint8_t dumped = 0;
+static volatile uint8_t dbg_raw[19];
+volatile uint8_t fifo_reset_cnt = 0;
 /* USER CODE END Variables */
 /* Definitions for defaultTask */
 osThreadId_t defaultTaskHandle;
@@ -160,15 +167,37 @@ void StartDefaultTask(void *argument)
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
+static void spi_link_test(uint32_t loops){
+    static uint8_t tx[2 + 0x2F] = {0x0B, 0x00};
+    static uint8_t rx[sizeof tx], ref[sizeof tx];
+    uint32_t err = 0;
+
+    HAL_NVIC_DisableIRQ(EXTI0_IRQn);
+    for (uint32_t n = 0; n <= loops; n++) {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+        HAL_SPI_TransmitReceive(&hspi2, tx, rx, sizeof tx, 10);
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+        if (n == 0) { memcpy(ref, rx, sizeof rx); continue; }
+        // 只比對不會變的：0x00~0x03（ID）、0x20~0x2E（設定）
+        if (memcmp(&rx[2], &ref[2], 4) != 0 ||
+            memcmp(&rx[2 + 0x20], &ref[2 + 0x20], 0x0F) != 0) err++;
+    }
+    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+    printf("ID=%02X %02X %02X  link errors: %lu / %lu\r\n",
+           ref[2], ref[3], ref[4], err, loops);
+}
+
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 	if(GPIO_Pin == GPIO_PIN_0){		
+		exti_cnt++;
 		if(!spi_dma_busy){
 			spi_dma_busy = 1;
+			delay_us_dwt(900);
 			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 			if(HAL_SPI_TransmitReceive_DMA(&hspi2, spi_tx_buf, spi_rx_buf, DMA_TRANSFER_LEN) != HAL_OK) {
 			    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 				spi_dma_busy = 0;
-				spi_start_fail_cnt++;
+				++spi_start_fail_cnt;
 			}			
 		}
 		else{
@@ -180,11 +209,13 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
     if(hspi->Instance == SPI2){
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+        memcpy((void *)dbg_raw, spi_rx_buf, sizeof dbg_raw);
         RB_WriteState st = RB_WriteBatch(&fifo_rb, &spi_rx_buf[1], FIFO_WATERMARK_SAMPLES);
 
-        // misalign_drop_entries += st.misaligned;
-        // rb_overflow_entries   += st.overflow;
+        misalign_drop_entries += st.misaligned;
+        rb_overflow_entries   += st.overflow;
         spi_dma_busy = 0;
+
 
         BaseType_t xHigherPriorityTaskWoken = pdFALSE;
         if(xSensorTaskHandle != NULL){
@@ -199,15 +230,21 @@ void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi){
     if (hspi->Instance == SPI2) {
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
         spi_dma_busy = 0;
-        // spi_error_cnt++;
+        spi_error_cnt++;
     }
 }
 
 void vSensorTask(void *pvParameters){
-    writeADXLRegister(0x1F,  0x52);	// reset the ADXL362
+	write_ADXL_Register(0x1F,  0x52);	// reset the ADXL362
     vTaskDelay(pdMS_TO_TICKS(5));   // reset needs at lest 0.5ms
 
     set_ADXL_FIFO();
+
+    /*
+    spi_link_test(20000);
+    write_ADXL_Register(FIFO_CONTROL, 0x08);
+    write_ADXL_Register(FIFO_CONTROL, 0x0A);
+    */
 
     DWT_Init();
     if(HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_SET) {
@@ -217,7 +254,16 @@ void vSensorTask(void *pvParameters){
 
     ThreeAxisData_t smaple = {0};
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    	if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0) {
+    	    HAL_NVIC_DisableIRQ(EXTI0_IRQn);
+    	    if (!spi_dma_busy) {
+    	        write_ADXL_Register(FIFO_CONTROL, 0x08);
+    	        write_ADXL_Register(FIFO_CONTROL, 0x0A);
+    	        fifo_reset_cnt++;
+    	    }
+    	    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+    	    continue;
+    	}
 
         uint16_t raw_data;
 	    while(RB_Pop(&fifo_rb, &raw_data)){
@@ -271,9 +317,20 @@ void vProcessTask(void *pvParameters){
                 rms_mg = sqrtf((float)(sum_sq_dyn / window_samples));
             }
         
-    	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | Drops=%lu\r\n",
-                window_samples, rms_mg, window_peak_mg, total_samples_cnt, queue_drop_cnt);
+    	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | Drops=%lu | sf=%lu | eb: %lu | md: %lu | ro: %lu | se: %lu | ec: %lu | fr: %lu\r\n",
+                window_samples, rms_mg, window_peak_mg, total_samples_cnt, queue_drop_cnt, spi_start_fail_cnt, exit_busy_skip_cnt, misalign_drop_entries, rb_overflow_entries, spi_error_cnt, exti_cnt, fifo_reset_cnt);
+
+    	    printf("raw:");
+    	    for (int i = 0; i < 19; i++) printf(" %02X", dbg_raw[i]);
+    	    printf("\r\n");
+
+    	    if (window_samples == 0 && !dumped) {
+    	        dumped = 1;
+    	        printf("PB0=%d busy=%d\r\n", HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0), spi_dma_busy);
+    	        adxl_dump("stall");
+    	    }
     	   
+
     	    window_start_tick = now_tick;
     	    sum_sq_dyn = 0; window_peak_mg = 0; window_samples = 0;
     	}

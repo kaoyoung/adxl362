@@ -1,9 +1,3 @@
-/*
- * ringbuffer.c
- *
- *  Created on: 2026年11月24日
- *      Author: kaoyoung
- */
 #include "cmsis_compiler.h"
 #include "ringbuffer.h"
 RB_WriteState RB_WriteBatch(RingBuffer_t *rb, const uint8_t *raw_bytes, uint32_t sample_count){
@@ -35,7 +29,7 @@ RB_WriteState RB_WriteBatch(RingBuffer_t *rb, const uint8_t *raw_bytes, uint32_t
 					break;
 			}
 		}
-		if(isValidTuple){	
+		if(isValidTuple){
 			rb->buffer[(head + st.written) & RingBufferMask] = x_data;
 			rb->buffer[(head + st.written + 1U) & RingBufferMask] = y_data;
 			rb->buffer[(head + st.written + 2U) & RingBufferMask] = z_data;
@@ -74,4 +68,3 @@ void RB_Clear(RingBuffer_t *rb){
 	__DMB();
 	rb->tail = head;
 }
-

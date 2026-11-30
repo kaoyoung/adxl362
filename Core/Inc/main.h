@@ -74,9 +74,6 @@ void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
 void DWT_Init(void);
-void writeADXLRegister(int, int);
-void set_ADXL_FIFO(void);
-void set_ADXL_MOTION_FIFO(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
@@ -96,8 +93,6 @@ void set_ADXL_MOTION_FIFO(void);
 #define SWO_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
-#define FIFO_WATERMARK_SAMPLES  150
-#define DMA_TRANSFER_LEN	(1 + FIFO_WATERMARK_SAMPLES * 2)
 
 // debug
 extern volatile HAL_StatusTypeDef last_hal_status;
@@ -105,6 +100,11 @@ extern volatile HAL_SPI_StateTypeDef last_spi_state;
 extern volatile uint32_t last_spi_error;
 extern volatile uint32_t spi_start_fail_cnt;
 extern volatile uint32_t exit_busy_skip_cnt;
+extern volatile uint32_t spi_error_cnt;
+
+// measure
+extern volatile uint32_t misalign_drop_entries;
+extern volatile uint32_t rb_overflow_entries;
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

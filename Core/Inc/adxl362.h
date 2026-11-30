@@ -20,6 +20,10 @@
 #define FILTER_CTL 0x2C
 #define POWER_CTL 0x2D
 
+#define FIFO_WATERMARK_SAMPLES  (300-3)
+#define DMA_TRANSFER_LEN	(1 + FIFO_WATERMARK_SAMPLES * 2)
+
+
 
 void write_ADXL_Register(int, int );
 uint8_t read_ADXL_Register(uint8_t);
