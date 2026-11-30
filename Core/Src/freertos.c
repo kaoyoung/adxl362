@@ -192,7 +192,6 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 		exti_cnt++;
 		if(!spi_dma_busy){
 			spi_dma_busy = 1;
-			delay_us_dwt(900);
 			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 			if(HAL_SPI_TransmitReceive_DMA(&hspi2, spi_tx_buf, spi_rx_buf, DMA_TRANSFER_LEN) != HAL_OK) {
 			    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
@@ -320,15 +319,6 @@ void vProcessTask(void *pvParameters){
     	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | Drops=%lu | sf=%lu | eb: %lu | md: %lu | ro: %lu | se: %lu | ec: %lu | fr: %lu\r\n",
                 window_samples, rms_mg, window_peak_mg, total_samples_cnt, queue_drop_cnt, spi_start_fail_cnt, exit_busy_skip_cnt, misalign_drop_entries, rb_overflow_entries, spi_error_cnt, exti_cnt, fifo_reset_cnt);
 
-    	    printf("raw:");
-    	    for (int i = 0; i < 19; i++) printf(" %02X", dbg_raw[i]);
-    	    printf("\r\n");
-
-    	    if (window_samples == 0 && !dumped) {
-    	        dumped = 1;
-    	        printf("PB0=%d busy=%d\r\n", HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0), spi_dma_busy);
-    	        adxl_dump("stall");
-    	    }
     	   
 
     	    window_start_tick = now_tick;
