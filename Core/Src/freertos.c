@@ -42,7 +42,7 @@
 // FreeRTOS
 void vSensorTask(void *);
 void vProcessTask(void *);
-void vUartTask(void *);
+void vMonitorTask(void *);
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -57,21 +57,60 @@ void vUartTask(void *);
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
 extern SPI_HandleTypeDef hspi2;
+extern TIM_HandleTypeDef htim2;
 
 TaskHandle_t xSensorTaskHandle  = NULL;
 TaskHandle_t xProcessTaskHandle = NULL;
+TaskHandle_t xMonitorTaskHandle = NULL;
 QueueHandle_t xSampleQueue      = NULL;
 RingBuffer_t fifo_rb = {0};
 ThreeAxisData_t fifo_latest_data = {0};
 volatile uint8_t spi_dma_busy;
 volatile uint32_t total_samples_cnt = 0;
-volatile uint32_t queue_drop_cnt = 0;
 volatile uint32_t exti_cnt = 0;
+volatile uint32_t queue_drop_cnt = 0;
+volatile uint32_t spi_start_fail_cnt = 0;
+volatile uint32_t exit_busy_skip_cnt = 0;
+volatile uint32_t misalign_drop_cnt = 0;
+volatile uint32_t rb_overflow_cnt = 0;
+volatile uint32_t spi_error_cnt = 0;
+volatile uint32_t fifo_reset_cnt = 0;
 
 // debug
 static uint8_t dumped = 0;
 static volatile uint8_t dbg_raw[19];
-volatile uint8_t fifo_reset_cnt = 0;
+// volatile uint8_t fifo_reset_cnt = 0;
+
+// system test
+typedef struct {
+    // time and state
+    uint32_t uptime_sec;             
+    uint8_t  snapshot_locked;        
+
+    // CPU Load
+    float    cpu_load_percent;           
+    float    cpu_load_max_percent;         
+
+    // free memory 
+    uint32_t min_free_heap_bytes;    
+    uint16_t sensor_stack_free_w;    
+    uint16_t process_stack_free_w;   
+    uint16_t monitor_stack_free_w;   
+    uint16_t idle_stack_free_w;     
+
+    // data transfer type count
+    uint32_t total_samples_cnt;          
+    uint32_t exti_cnt;              
+    uint32_t queue_drop_cnt;             
+    uint32_t spi_start_fail_cnt;        
+    uint32_t exit_busy_skip_cnt;         
+    uint32_t misalign_drop_cnt;          
+    uint32_t rb_overflow_cnt;           
+    uint32_t spi_error_cnt;              
+    uint32_t fifo_reset_cnt;             
+} PerfStats_t;
+volatile PerfStats_t g_perf = {0};
+
 /* USER CODE END Variables */
 /* Definitions for defaultTask */
 osThreadId_t defaultTaskHandle;
@@ -91,7 +130,22 @@ void StartDefaultTask(void *argument);
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
 /* Hook prototypes */
+void configureTimerForRunTimeStats(void);
+unsigned long getRunTimeCounterValue(void);
 void vApplicationStackOverflowHook(xTaskHandle xTask, signed char *pcTaskName);
+
+/* USER CODE BEGIN 1 */
+/* Functions needed when configGENERATE_RUN_TIME_STATS is on */
+void configureTimerForRunTimeStats(void)
+{
+    HAL_TIM_Base_Start(&htim2);
+}
+
+unsigned long getRunTimeCounterValue(void)
+{
+    return (unsigned long)__HAL_TIM_GET_COUNTER(&htim2);
+}
+/* USER CODE END 1 */
 
 /* USER CODE BEGIN 4 */
 void vApplicationStackOverflowHook(xTaskHandle xTask, signed char *pcTaskName)
@@ -139,6 +193,7 @@ void MX_FREERTOS_Init(void) {
   /* add threads, ... */
   BaseType_t ret1 = xTaskCreate(vSensorTask, "Sensor",  256, NULL, osPriorityHigh, &xSensorTaskHandle);
   BaseType_t ret2 = xTaskCreate(vProcessTask, "Process", 512, NULL, osPriorityNormal, &xProcessTaskHandle);
+  BaseType_t ret3 = xTaskCreate(vMonitorTask, "Monitor", 256, NULL, osPriorityLow, &xMonitorTaskHandle);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -189,18 +244,18 @@ static void spi_link_test(uint32_t loops){
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 	if(GPIO_Pin == GPIO_PIN_0){		
-		exti_cnt++;
+		++(exti_cnt);
 		if(!spi_dma_busy){
 			spi_dma_busy = 1;
 			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 			if(HAL_SPI_TransmitReceive_DMA(&hspi2, spi_tx_buf, spi_rx_buf, DMA_TRANSFER_LEN) != HAL_OK) {
 			    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 				spi_dma_busy = 0;
-				++spi_start_fail_cnt;
+				++(spi_start_fail_cnt);
 			}			
 		}
 		else{
-			++exit_busy_skip_cnt;
+			++(exit_busy_skip_cnt);
 		}
 	}    
 }
@@ -208,11 +263,10 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
     if(hspi->Instance == SPI2){
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
-        memcpy((void *)dbg_raw, spi_rx_buf, sizeof dbg_raw);
         RB_WriteState st = RB_WriteBatch(&fifo_rb, &spi_rx_buf[1], FIFO_WATERMARK_SAMPLES);
 
-        misalign_drop_entries += st.misaligned;
-        rb_overflow_entries   += st.overflow;
+        (misalign_drop_cnt) += st.misaligned;
+        (rb_overflow_cnt)  += st.overflow;
         spi_dma_busy = 0;
 
 
@@ -229,7 +283,7 @@ void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi){
     if (hspi->Instance == SPI2) {
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
         spi_dma_busy = 0;
-        spi_error_cnt++;
+        ++(spi_error_cnt);
     }
 }
 
@@ -258,7 +312,7 @@ void vSensorTask(void *pvParameters){
     	    if (!spi_dma_busy) {
     	        write_ADXL_Register(FIFO_CONTROL, 0x08);
     	        write_ADXL_Register(FIFO_CONTROL, 0x0A);
-    	        fifo_reset_cnt++;
+    	        ++fifo_reset_cnt;
     	    }
     	    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
     	    continue;
@@ -275,10 +329,10 @@ void vSensorTask(void *pvParameters){
 		    else if (axis == 2U){
                 smaple.z_axis = accel_raw; 
                 smaple.timestamp_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
-                total_samples_cnt += 1;
+                ++total_samples_cnt;
               
                 if(xQueueSend(xSampleQueue, &smaple, 0) != pdPASS){
-            	    queue_drop_cnt++;
+            	    ++queue_drop_cnt;
                }
             }
 	      }
@@ -317,13 +371,88 @@ void vProcessTask(void *pvParameters){
             }
         
     	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | Drops=%lu | sf=%lu | eb: %lu | md: %lu | ro: %lu | se: %lu | ec: %lu | fr: %lu\r\n",
-                window_samples, rms_mg, window_peak_mg, total_samples_cnt, queue_drop_cnt, spi_start_fail_cnt, exit_busy_skip_cnt, misalign_drop_entries, rb_overflow_entries, spi_error_cnt, exti_cnt, fifo_reset_cnt);
+                    window_samples, rms_mg, window_peak_mg,
+                    total_samples_cnt, queue_drop_cnt, spi_start_fail_cnt,
+                    exit_busy_skip_cnt, misalign_drop_cnt, rb_overflow_cnt,
+                    spi_error_cnt, exti_cnt, fifo_reset_cnt);
 
     	   
 
     	    window_start_tick = now_tick;
     	    sum_sq_dyn = 0; window_peak_mg = 0; window_samples = 0;
     	}
+    }
+}
+
+void UpdatePerfStats(void) {
+    // get the snapshot after an hour
+    if (g_perf.snapshot_locked) {
+        return;
+    }
+
+    static uint32_t prev_total_time = 0;
+    static uint32_t prev_idle_time  = 0;
+
+    TaskStatus_t status_arr[10];
+    uint32_t total_time = 0;
+    UBaseType_t task_cnt = uxTaskGetSystemState(status_arr, 10, &total_time);
+
+    uint32_t idle_time = 0;
+    for (UBaseType_t i = 0; i < task_cnt; i++) {
+        if (strcmp(status_arr[i].pcTaskName, "IDLE") == 0) {
+            idle_time = status_arr[i].ulRunTimeCounter;
+            g_perf.idle_stack_free_w = status_arr[i].usStackHighWaterMark;
+        } else if (status_arr[i].xHandle == xSensorTaskHandle) {
+            g_perf.sensor_stack_free_w = status_arr[i].usStackHighWaterMark;
+        } else if (status_arr[i].xHandle == xProcessTaskHandle) {
+            g_perf.process_stack_free_w = status_arr[i].usStackHighWaterMark;
+        } else if (status_arr[i].xHandle == xMonitorTaskHandle) {
+            g_perf.monitor_stack_free_w = status_arr[i].usStackHighWaterMark;
+        }
+    }
+
+    // ignore first sample to avoid initiazation make max_percent high
+    if (prev_total_time > 0U) {
+        uint32_t delta_total = total_time - prev_total_time;
+        uint32_t delta_idle  = idle_time  - prev_idle_time;
+
+        if (delta_total > 0U) {
+            float idle_pct = ((float)delta_idle / (float)delta_total) * 100.0f;
+            float load = 100.0f - idle_pct;
+            if (load < 0.0f) load = 0.0f;
+
+            g_perf.cpu_load_percent = load;
+            if (load > g_perf.cpu_load_max_percent) {
+                g_perf.cpu_load_max_percent = load;
+            }
+        }
+    }
+
+    prev_total_time = total_time;
+    prev_idle_time  = idle_time;
+
+    // updata information in g_perf
+    g_perf.min_free_heap_bytes = (uint32_t)xPortGetMinimumEverFreeHeapSize();
+    g_perf.total_samples_cnt       = total_samples_cnt;
+    g_perf.exti_cnt            = exti_cnt;
+    g_perf.queue_drop_cnt      = queue_drop_cnt;
+    g_perf.spi_start_fail_cnt  = spi_start_fail_cnt;
+    g_perf.exit_busy_skip_cnt  = exit_busy_skip_cnt;
+    g_perf.misalign_drop_cnt   = misalign_drop_cnt;
+    g_perf.rb_overflow_cnt     = rb_overflow_cnt;
+    g_perf.spi_error_cnt       = spi_error_cnt;
+    g_perf.fifo_reset_cnt      = fifo_reset_cnt;
+
+    g_perf.uptime_sec = (uint32_t)(xTaskGetTickCount() / configTICK_RATE_HZ);
+    if (g_perf.uptime_sec >= 3600U) {
+        g_perf.snapshot_locked = 1U;
+    }
+}
+
+void vMonitorTask(void *pvParameters){
+    for(;;){
+    	UpdatePerfStats();
+        vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
 /* USER CODE END Application */

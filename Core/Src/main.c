@@ -80,9 +80,9 @@ volatile uint32_t fifo_overflow_cnt = 0;
 volatile HAL_StatusTypeDef last_hal_status;
 volatile HAL_SPI_StateTypeDef last_spi_state;
 volatile uint32_t last_spi_error;
-volatile uint32_t spi_start_fail_cnt = 0;
-volatile uint32_t exit_busy_skip_cnt = 0;
-volatile uint32_t spi_error_cnt = 0;
+// volatile uint32_t spi_start_fail_cnt = 0;
+// volatile uint32_t exit_busy_skip_cnt = 0;
+// volatile uint32_t spi_error_cnt = 0;
 
 // measure
 // volatile uint32_t total_samples_cnt = 0;
