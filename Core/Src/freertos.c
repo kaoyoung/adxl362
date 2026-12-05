@@ -31,6 +31,7 @@
 #include "ringbuffer.h"
 #include "semphr.h"
 #include "adxl362.h"
+#include "stm32l476xx.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdio.h>
@@ -288,7 +289,7 @@ void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi){
 }
 
 void vSensorTask(void *pvParameters){
-	write_ADXL_Register(0x1F,  0x52);	// reset the ADXL362
+	Return_State_t t = write_ADXL_Register(0x1F,  0x52);	// reset the ADXL362
     vTaskDelay(pdMS_TO_TICKS(5));   // reset needs at lest 0.5ms
 
     set_ADXL_FIFO();
@@ -310,8 +311,8 @@ void vSensorTask(void *pvParameters){
     	if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0) {
     	    HAL_NVIC_DisableIRQ(EXTI0_IRQn);
     	    if (!spi_dma_busy) {
-    	        write_ADXL_Register(FIFO_CONTROL, 0x08);
-    	        write_ADXL_Register(FIFO_CONTROL, 0x0A);
+    	        write_ADXL_Register(ADXL362_REG_FIFO_CONTROL, 0x08);
+    	        write_ADXL_Register(ADXL362_REG_FIFO_CONTROL, 0x0A);
     	        ++fifo_reset_cnt;
     	    }
     	    HAL_NVIC_EnableIRQ(EXTI0_IRQn);

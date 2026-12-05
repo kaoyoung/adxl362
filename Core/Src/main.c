@@ -106,60 +106,6 @@ void MX_FREERTOS_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static uint8_t SPI_TransferByte(SPI_HandleTypeDef *hspi, uint8_t data){
-
-	(hspi->Instance)->CR1 |= SPI_CR1_SPE;	// enable SPI
-	SPI2->CR2 |=  SPI_CR2_FRXTH;  // since 8 bit
-
-	// wait for TXE (transmit buffer empty)
-	while(!((hspi->Instance)->SR & SPI_SR_TXE));
-
-	// write to DR (data register)
-	*((volatile uint8_t *)&(hspi->Instance)->DR) = data;
-
-	// wait for RXNE
-	while(!((hspi->Instance)->SR & SPI_SR_RXNE));
-
-	return (uint8_t)((hspi->Instance)->DR);
-}
-
-void my_SPI_Transmit(SPI_HandleTypeDef *hspi, const uint8_t *pData, uint16_t Size, uint32_t Timeout){
-	for(uint16_t i =0; i< Size; ++i){
-		SPI_TransferByte(hspi, pData[i]);
-	}
-
-	while((hspi->Instance)->SR & SPI_SR_BSY);
-}
-
-void my_SPI_Receive(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size, uint32_t Timeout){
-	for(uint16_t i = 0; i < Size; i++){
-	        pData[i] = SPI_TransferByte(hspi, 0xFF); // send dummy bit to get the data
-	}
-
-	// wait for the transmission complete
-	while (SPI2->SR & SPI_SR_BSY);
-}
-
-
-void my_GPIO_WritePin(GPIO_TypeDef *GPIOx, uint16_t GPIO_Pin, GPIO_PinState PinState){
-	if(PinState == GPIO_PIN_SET){
-		GPIOx->BSRR = GPIO_Pin;
-	}
-	else if(PinState == GPIO_PIN_RESET){
-		GPIOx->BRR = GPIO_Pin;
-	}
-}
-
-void my_GPIO_Toggle(GPIO_TypeDef *GPIOx, uint16_t GPIO_Pin){
-	uint32_t odr_state = GPIOx->ODR;
-	uint16_t set_pin = odr_state & GPIO_Pin;
-	uint16_t reset_pin = ~odr_state & GPIO_Pin;
-
-	GPIOx->BSRR = (set_pin << 16) | reset_pin ;
-}
-
-
-
 int __io_putchar(int ch){
 	HAL_UART_Transmit(&huart2, (uint8_t*)&ch, 1, 10);
 	return 0;
@@ -180,15 +126,15 @@ void mimicCPUBusy(uint32_t ms){
 
 
 void get_sensor_all_axes_raw_data(uint16_t xyz_raw_data[3]){
-	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
 	uint8_t spiCommand = 0x0B;
-	my_SPI_Transmit(&hspi2, &spiCommand, 1, 10);
+	HAL_SPI_Transmit(&hspi2, &spiCommand, 1, 10);
 
 	uint8_t axis_register = 0x0E; 	// the address of XDATA_L
 	uint8_t axis_raw[6];
-	my_SPI_Transmit(&hspi2, &axis_register, 1, 10);
-	my_SPI_Receive(&hspi2, axis_raw, 6, 10);	// burst read
-	my_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+	HAL_SPI_Transmit(&hspi2, &axis_register, 1, 10);
+	HAL_SPI_Receive(&hspi2, axis_raw, 6, 10);	// burst read
+	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
 
 	for(int i=0; i<3; ++i){
 		xyz_raw_data[i] = ((uint16_t)axis_raw[2*i+1] << 8) | axis_raw[2*i];
