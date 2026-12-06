@@ -50,11 +50,13 @@ flowchart LR
 | 階段 | 執行環境 | 負責的工作 |
 |---|---|---|
 | EXTI0 callback | ISR | 拉低 CS，啟動 601 bytes 的 SPI DMA 傳輸（1 byte 指令 + 300 筆 × 2 bytes） |
-| SPI 傳輸完成 callback | ISR | 拉高 CS，檢查軸別標籤，把 X/Y/Z 資料組寫入 ring buffer，通知 SensorTask |
-| SensorTask | Task（高優先權） | 從 ring buffer 取資料，把 14 bit 資料做符號延伸，組成一筆三軸樣本送進 queue；1 秒沒收到資料就 reset FIFO |
-| ProcessTask | Task（一般優先權） | 計算動態加速度 `abs(‖a‖ − 1 g)`，每 1 秒輸出 RMS 與峰值 |
+| SPI 傳輸完成 callback | ISR | 拉高 CS，檢查軸別標籤並在錯位時重新對齊，只把完整的 X/Y/Z 資料組寫入 ring buffer，通知 SensorTask |
+| SensorTask | Task（高優先權） | 從 ring buffer 取資料，把 14 bit 資料做符號延伸，組成一筆三軸樣本送進 queue；500 ms 沒收到資料就執行異常恢復（見上方） |
+| ProcessTask | Task（一般優先權） | 每軸先經一階高通濾波去除重力與零點偏移，每 1 秒輸出各軸 RMS、向量 RMS、峰值與峰值因數（crest factor） |
  
 
+ 
+## 專案結構
  
 ## 專案結構
  
@@ -74,9 +76,18 @@ Middlewares/             # FreeRTOS V10.3.1（CMSIS-RTOS2 介面）
 ```
  
 ## 量測
-
+ 
 在相同取樣率下，比較三種讀取 ADXL362 的方式在 **CPU 閒置** 與 **CPU 忙碌** 時的取樣數、中斷頻率、每筆處理成本、CPU 負載與掉樣率。
  
+量測在 bare-metal 環境下進行，程式碼不在目前的 main 分支。要重現請 checkout 對應的 commit：
+ 
+| 模式 | Commit |
+|---|---|
+| Polling | `f065631` |
+| Data-ready 中斷 | `3bdecad` |
+| FIFO + DMA | `1d6b445` |
+ 
+
 ## 量測環境
  
 | 項目 | 設定 |
@@ -139,3 +150,28 @@ Middlewares/             # FreeRTOS V10.3.1（CMSIS-RTOS2 介面）
 | 忙碌 5 ms | 20950 / 21000 交替 | 419 / 420 | 32 |
  
 > 資料以 50 組為一批進入，每分鐘樣本數只會是 50 的倍數，因此在 20950 與 21000 之間交替，應以多窗平均判讀。
+
+
+## 執行時的輸出
+ 
+ProcessTask 每秒從 USART2 輸出一行：
+ 
+| 欄位 | 意義 |
+|---|---|
+| `N` | 這 1 秒內處理的三軸樣本數 |
+| `RMS (x y z)` | 去除 DC 後的向量 RMS 與各軸 RMS（mg） |
+| `Peak` / `CF` | 去除 DC 後的峰值（mg）與峰值因數 |
+| `Total` | 開機以來的樣本總數 |
+| `qd` | queue 滿而丟棄的樣本數 |
+| `sf` / `se` | SPI DMA 啟動失敗次數 / SPI 錯誤次數 |
+| `eb` | DMA 傳輸中又收到 EXTI 而略過的次數 |
+| `md` / `ro` | 重新對齊時略過的 FIFO 項目數 / ring buffer 滿而丟棄的項目數 |
+| `ec` | EXTI 中斷總次數 |
+| `rt` / `ri` | 異常恢復：重新觸發 EXTI 的次數 / 重新初始化感測器的次數 |
+
+## 已知限制
+ 
+- **忙碌情境的實驗設計無法區分兩種中斷式讀法。** 忙碌情境是在主迴圈忙等 5 ms，而中斷式讀法本來就不受主迴圈影響，所以 data-ready 中斷與 FIFO + DMA 的掉樣率都接近 0%。目前兩者唯一的差別是 CPU 負載（約 1.9% 對 0.4%）。要真正比較兩者，需要加入會延遲中斷回應的情境，例如週期性關中斷的 critical section。
+- **1 秒視窗內的樣本數會跳動。** 資料以每批 100 組進來，視窗是以時間切分，所以 `N` 大多是 300 或 400。
+- **高通濾波以實測 ODR 349 Hz 估算截止頻率。** 前幾秒濾波器尚在收斂，RMS 數值會偏高。
+ 
