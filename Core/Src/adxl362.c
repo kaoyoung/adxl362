@@ -17,6 +17,10 @@ static HAL_StatusTypeDef my_SPI_TransmitReceive(SPI_HandleTypeDef *hspi, const u
 	SPI_TypeDef  *spi_instance = hspi->Instance;
 	uint32_t start = HAL_GetTick();
 
+	if(spi_instance->SR & SPI_SR_BSY){
+		return HAL_BUSY;
+	}
+
 	if (!(spi_instance->CR1 & SPI_CR1_SPE)) {
     	spi_instance->CR2 |= SPI_CR2_FRXTH; // since its 8-bit
     	spi_instance->CR1 |= SPI_CR1_SPE;   // enable the spi

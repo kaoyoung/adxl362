@@ -48,6 +48,8 @@ void vMonitorTask(void *);
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define VIB_HPF_ALPHA   0.01f
+#define SENSOR_STALL_TIMEOUT_MS   500U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -76,11 +78,12 @@ volatile uint32_t misalign_drop_cnt = 0;
 volatile uint32_t rb_overflow_cnt = 0;
 volatile uint32_t spi_error_cnt = 0;
 volatile uint32_t fifo_reset_cnt = 0;
+volatile uint32_t int1_retrigger_cnt = 0;   // stall recovered by re-triggering EXTI (INT1 still high)
+volatile uint32_t sensor_reinit_cnt = 0;    // stall recovered by soft reset + reconfigure
 
 // debug
 static uint8_t dumped = 0;
 static volatile uint8_t dbg_raw[19];
-// volatile uint8_t fifo_reset_cnt = 0;
 
 // system test
 typedef struct {
@@ -108,7 +111,8 @@ typedef struct {
     uint32_t misalign_drop_cnt;          
     uint32_t rb_overflow_cnt;           
     uint32_t spi_error_cnt;              
-    uint32_t fifo_reset_cnt;             
+    uint32_t fifo_reset_cnt;    
+    uint32_t sensor_reinit_cnt;         
 } PerfStats_t;
 volatile PerfStats_t g_perf = {0};
 
@@ -245,7 +249,7 @@ static void spi_link_test(uint32_t loops){
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 	if(GPIO_Pin == GPIO_PIN_0){		
-		++(exti_cnt);
+		++exti_cnt;
 		if(!spi_dma_busy){
 			spi_dma_busy = 1;
 			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
@@ -256,7 +260,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 			}			
 		}
 		else{
-			++(exit_busy_skip_cnt);
+			++exit_busy_skip_cnt;
 		}
 	}    
 }
@@ -266,10 +270,9 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
         RB_WriteState st = RB_WriteBatch(&fifo_rb, &spi_rx_buf[1], FIFO_WATERMARK_SAMPLES);
 
-        (misalign_drop_cnt) += st.misaligned;
-        (rb_overflow_cnt)  += st.overflow;
+        misalign_drop_cnt += st.misaligned;
+        rb_overflow_cnt  += st.overflow;
         spi_dma_busy = 0;
-
 
         BaseType_t xHigherPriorityTaskWoken = pdFALSE;
         if(xSensorTaskHandle != NULL){
@@ -288,9 +291,27 @@ void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi){
     }
 }
 
+// INT1 still high: didn't detect rising edge； INT1 still low: lose setting
+static void sensor_recover_from_stall(void){
+    HAL_NVIC_DisableIRQ(EXTI0_IRQn);
+    if (!spi_dma_busy) {
+        if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_SET) {
+            ++int1_retrigger_cnt;
+            EXTI->SWIER1 |= EXTI_SWIER1_SWI0;  
+        } else {
+            ++sensor_reinit_cnt;
+            write_ADXL_Register(ADXL362_REG_SOFT_RESET, 0x52);
+            vTaskDelay(pdMS_TO_TICKS(2));
+            set_ADXL_FIFO();
+            RB_Clear(&fifo_rb);
+        }
+    }
+    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+}
+
 void vSensorTask(void *pvParameters){
 	Return_State_t t = write_ADXL_Register(0x1F,  0x52);	// reset the ADXL362
-    vTaskDelay(pdMS_TO_TICKS(5));   // reset needs at lest 0.5ms
+    vTaskDelay(pdMS_TO_TICKS(2));   // reset needs at lest 0.5ms
 
     set_ADXL_FIFO();
 
@@ -308,14 +329,8 @@ void vSensorTask(void *pvParameters){
 
     ThreeAxisData_t smaple = {0};
     for (;;) {
-    	if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0) {
-    	    HAL_NVIC_DisableIRQ(EXTI0_IRQn);
-    	    if (!spi_dma_busy) {
-    	        write_ADXL_Register(ADXL362_REG_FIFO_CONTROL, 0x08);
-    	        write_ADXL_Register(ADXL362_REG_FIFO_CONTROL, 0x0A);
-    	        ++fifo_reset_cnt;
-    	    }
-    	    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+    	if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(SENSOR_STALL_TIMEOUT_MS)) == 0) {
+    	    sensor_recover_from_stall();
     	    continue;
     	}
 
@@ -340,12 +355,18 @@ void vSensorTask(void *pvParameters){
     }
 }
 
+
 void vProcessTask(void *pvParameters){
 	ThreeAxisData_t rx_sample = {0};
 
 	TickType_t window_start_tick = xTaskGetTickCount();
 
-	double   sum_sq_dyn  = 0.0;
+    // predict dc value on each axis (gravity + zero offset)
+    float    dc_x = 0.0f, dc_y = 0.0f, dc_z = 0.0f;
+	uint8_t  hpf_initialized = 0U;
+
+
+	double   sum_sq_x = 0.0, sum_sq_y = 0.0, sum_sq_z = 0.0;
 	float    window_peak_mg = 0.0f;
 	uint32_t window_samples = 0;  
 
@@ -355,32 +376,48 @@ void vProcessTask(void *pvParameters){
     	    float fy = (float)rx_sample.y_axis;
     	    float fz = (float)rx_sample.z_axis;
 
-    	   
-    	    float mag_mg = sqrtf(fx*fx + fy*fy + fz*fz);
-    	    float dyn_mg = fabsf(mag_mg - 1000.0f);
+            // first data 
+            if (!hpf_initialized) {
+    	        dc_x = fx; dc_y = fy; dc_z = fz;
+    	        hpf_initialized = 1U;
+    	    }
+            else{
+                dc_x += VIB_HPF_ALPHA * (fx - dc_x);
+    	        dc_y += VIB_HPF_ALPHA * (fy - dc_y);
+    	        dc_z += VIB_HPF_ALPHA * (fz - dc_z);
+            }
 
-    	    sum_sq_dyn += (double)(dyn_mg * dyn_mg);
-    	    window_peak_mg = (window_peak_mg > dyn_mg)? window_peak_mg: dyn_mg;
-    	    window_samples += 1;           
+            float ax = fx - dc_x;
+    	    float ay = fy - dc_y;
+    	    float az = fz - dc_z;
+
+            sum_sq_x += (double)(ax * ax);
+    	    sum_sq_y += (double)(ay * ay);
+    	    sum_sq_z += (double)(az * az);
+
+    	    float mag_mg = sqrtf(ax*ax + ay*ay + az*az);
+    	    window_peak_mg = (window_peak_mg > mag_mg) ? window_peak_mg : mag_mg;
+    	    window_samples += 1;          
     	}
     	
     	TickType_t now_tick = xTaskGetTickCount();
     	if((now_tick - window_start_tick) >= pdMS_TO_TICKS(1000)){
             float rms_mg = 0.0f;
             if(window_samples != 0){
-                rms_mg = sqrtf((float)(sum_sq_dyn / window_samples));
+                rms_mg = sqrtf((float)(sum_sq_x/window_samples) + (float)(sum_sq_y/window_samples) + (float)(sum_sq_z/window_samples));
             }
         
-    	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | Drops=%lu | sf=%lu | eb: %lu | md: %lu | ro: %lu | se: %lu | ec: %lu | fr: %lu\r\n",
+    	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | Drops=%lu | sf=%lu | eb: %lu | md: %lu | ro: %lu | se: %lu | ec: %lu | rt: %lu | ri: %lu\r\n",
                     window_samples, rms_mg, window_peak_mg,
                     total_samples_cnt, queue_drop_cnt, spi_start_fail_cnt,
                     exit_busy_skip_cnt, misalign_drop_cnt, rb_overflow_cnt,
-                    spi_error_cnt, exti_cnt, fifo_reset_cnt);
+                    spi_error_cnt, exti_cnt, int1_retrigger_cnt, sensor_reinit_cnt);
 
     	   
 
     	    window_start_tick = now_tick;
-    	    sum_sq_dyn = 0; window_peak_mg = 0; window_samples = 0;
+            sum_sq_x = 0.0; sum_sq_y = 0.0;  sum_sq_z = 0.0; 
+            window_peak_mg = 0.0f; window_samples = 0;
     	}
     }
 }
@@ -434,7 +471,7 @@ void UpdatePerfStats(void) {
 
     // updata information in g_perf
     g_perf.min_free_heap_bytes = (uint32_t)xPortGetMinimumEverFreeHeapSize();
-    g_perf.total_samples_cnt       = total_samples_cnt;
+    g_perf.total_samples_cnt   = total_samples_cnt;
     g_perf.exti_cnt            = exti_cnt;
     g_perf.queue_drop_cnt      = queue_drop_cnt;
     g_perf.spi_start_fail_cnt  = spi_start_fail_cnt;
@@ -443,6 +480,7 @@ void UpdatePerfStats(void) {
     g_perf.rb_overflow_cnt     = rb_overflow_cnt;
     g_perf.spi_error_cnt       = spi_error_cnt;
     g_perf.fifo_reset_cnt      = fifo_reset_cnt;
+    g_perf.sensor_reinit_cnt   = sensor_reinit_cnt;
 
     g_perf.uptime_sec = (uint32_t)(xTaskGetTickCount() / configTICK_RATE_HZ);
     if (g_perf.uptime_sec >= 3600U) {

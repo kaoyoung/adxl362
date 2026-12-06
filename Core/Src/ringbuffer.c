@@ -7,43 +7,44 @@ RB_WriteState RB_WriteBatch(RingBuffer_t *rb, const uint8_t *raw_bytes, uint32_t
 	__DMB();
 
 	uint32_t free_space = RingBufferSize - (head - tail);
-	uint32_t write_count = free_space > sample_count? sample_count: free_space;
-	uint16_t x_data, y_data, z_data;
-	for(uint32_t i=0; i<write_count; i+=3){
-		bool isValidTuple = (write_count - i) >= 3;
-		for(int j=i; j<i+3 && isValidTuple; ++j){
-			switch (j % 3){
-				case 0:
-					if(((uint8_t)raw_bytes[2*j + 1] >> 6) != 0U)	isValidTuple = false;
-					else x_data = (uint16_t)raw_bytes[2*j] | ((uint16_t)(raw_bytes[2*j + 1]) << 8);
-					break;
-				case 1:
-					if(((uint8_t)raw_bytes[2*j + 1] >> 6) != 1U)	isValidTuple = false;
-					else y_data = (uint16_t)raw_bytes[2*j] | ((uint16_t)(raw_bytes[2*j + 1]) << 8);
-					break;
-				case 2:
-					if(((uint8_t)raw_bytes[2*j + 1] >> 6) != 2U)	isValidTuple = false;
-					else z_data = (uint16_t)raw_bytes[2*j] | ((uint16_t)(raw_bytes[2*j + 1]) << 8);
-					break;
-				default:
-					break;
+	for(uint32_t i=0; i<sample_count;){
+		// find x axis
+		uint32_t start = i;
+		while(start < sample_count && ((raw_bytes[2*start + 1] >> 6) != 0U)){
+			++start;
+		}
+		st.misaligned += start - i;                       
+
+		// can't make a tuple
+		if(start + 3 > sample_count){                     
+			st.misaligned += sample_count - start;
+			break;
+		}
+
+		if(((raw_bytes[2*(start+1) + 1] >> 6) == 1U) && ((raw_bytes[2*(start+2) + 1] >> 6) == 2U)){
+			if(free_space >= 3U){                         
+				for(uint32_t k = 0; k < 3U; ++k){
+					uint32_t j = start + k;
+					rb->buffer[(head + st.written + k) & RingBufferMask] = (uint16_t)raw_bytes[2*j] | ((uint16_t)raw_bytes[2*j + 1] << 8);
+				}
+				st.written += 3U;
+				free_space -= 3U;
 			}
+			else{
+				st.overflow += 3U;
+			}
+			i = start + 3;                                
 		}
-		if(isValidTuple){
-			rb->buffer[(head + st.written) & RingBufferMask] = x_data;
-			rb->buffer[(head + st.written + 1U) & RingBufferMask] = y_data;
-			rb->buffer[(head + st.written + 2U) & RingBufferMask] = z_data;
-			st.written += 3;
+		else{
+			st.misaligned += 1U;                          
+			i = start + 1;                               
 		}
-		else	st.misaligned += 3;
 	}
-	st.overflow = sample_count - write_count;
 
 	__DMB();
 	rb->head = head + st.written;
 	return st;
 }
-
 
 
 bool RB_Pop(RingBuffer_t *rb, uint16_t *out_sample){
