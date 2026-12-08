@@ -69,7 +69,7 @@ Return_State_t write_ADXL_Register(uint8_t reg_addr, uint8_t register_value){
 	if(reg_addr > 0x2E){
 		return ADXL362_INPUT_INVALID_ADXL362_REG_ADDR;
 	}
-	uint8_t pbufer[3] = {0x0A, reg_addr, register_value};
+	uint8_t pbufer[3] = {ADXL362_CMD_WRITE_REG, reg_addr, register_value};
 	cs_low(GPIOB, GPIO_PIN_6);
 	if(spi_tx(&hspi2, (const uint8_t *)pbufer, 3, 10) != HAL_OK){
 		cs_high(GPIOB, GPIO_PIN_6);
@@ -84,7 +84,7 @@ int16_t read_ADXL_Register(uint8_t reg_addr){
 	if(reg_addr > 0x2E){
 		return -1;
 	}
-    uint8_t tx[3] = {0x0B, reg_addr, 0x00};
+    uint8_t tx[3] = {ADXL362_CMD_READ_REG, reg_addr, 0x00};
     uint8_t rx[3] = {0};
 
     cs_low(GPIOB, GPIO_PIN_6);
@@ -104,7 +104,7 @@ Return_State_t burstRead_six_ADXLRegister(uint8_t reg_addr, uint8_t *raw_data){
 	if(raw_data == NULL){
 		return ADXL362_INPUT_NULL_POINTER;
 	}
-    uint8_t tx[8] = {0x0B, reg_addr, 0, 0, 0, 0, 0, 0};
+    uint8_t tx[8] = {ADXL362_CMD_READ_REG, reg_addr, 0, 0, 0, 0, 0, 0};
     uint8_t rx[8] = {0};
 
     cs_low(GPIOB, GPIO_PIN_6);
@@ -202,7 +202,7 @@ Return_State_t set_ADXL_FIFO(void){
 	}
 
 	// set FIFO_CONTROL: AH + no record temp + stream mode
-	state = write_ADXL_Register(ADXL362_REG_FIFO_CONTROL, 0x0A);	
+	state = write_ADXL_Register(ADXL362_REG_FIFO_CONTROL, ADXL362_CMD_WRITE_REG);	
 	if(state != ADXL362_SUCCESS){
 		return state;
 	}

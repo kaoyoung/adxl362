@@ -52,13 +52,12 @@ flowchart LR
 | EXTI0 callback | ISR | 拉低 CS，啟動 601 bytes 的 SPI DMA 傳輸（1 byte 指令 + 300 筆 × 2 bytes） |
 | SPI 傳輸完成 callback | ISR | 拉高 CS，檢查軸別標籤並在錯位時重新對齊，只把完整的 X/Y/Z 資料組寫入 ring buffer，通知 SensorTask |
 | SensorTask | Task（高優先權） | 從 ring buffer 取資料，把 14 bit 資料做符號延伸，組成一筆三軸樣本送進 queue；500 ms 沒收到資料就執行異常恢復（見上方） |
-| ProcessTask | Task（一般優先權） | 每軸先經一階高通濾波去除重力與零點偏移，每 1 秒輸出各軸 RMS、向量 RMS、峰值與峰值因數（crest factor） |
+| ProcessTask | Task（一般優先權） | 每軸先經一階高通濾波去除重力與零點偏移，每 1 秒輸出各軸 RMS、向量 RMS |
  
 
  
 ## 專案結構
- 
-## 專案結構
+
  
 ```
 Core/
@@ -73,7 +72,14 @@ Core/
     └── main.c           # 時脈與周邊初始化、DWT 設定
 Drivers/                 # STM32 HAL、CMSIS（ST 提供）
 Middlewares/             # FreeRTOS V10.3.1（CMSIS-RTOS2 介面）
+STM32_Practice.ioc       # STM32CubeMX 腳位與周邊設定
 ```
+
+## 建置與執行
+ 
+1. 在 STM32CubeIDE 以 File → Import → Existing Projects into Workspace 匯入 repo 根目錄。
+2. 以 Debug 設定建置，透過板上的 ST-LINK 燒錄到 NUCLEO-L476RG。
+3. 依「接線」表接上 ADXL362，用 115200 8N1 開啟 ST-LINK 虛擬 COM port，每秒會輸出一行統計（欄位見「執行時的輸出」）。
  
 ## 量測
  
@@ -159,8 +165,8 @@ ProcessTask 每秒從 USART2 輸出一行：
 | 欄位 | 意義 |
 |---|---|
 | `N` | 這 1 秒內處理的三軸樣本數 |
-| `RMS (x y z)` | 去除 DC 後的向量 RMS 與各軸 RMS（mg） |
-| `Peak` / `CF` | 去除 DC 後的峰值（mg）與峰值因數 |
+| `RMS` | 去除 DC 後的向量 RMS |
+| `Peak` | 去除 DC 後的峰值（mg） |
 | `Total` | 開機以來的樣本總數 |
 | `qd` | queue 滿而丟棄的樣本數 |
 | `sf` / `se` | SPI DMA 啟動失敗次數 / SPI 錯誤次數 |
@@ -175,3 +181,6 @@ ProcessTask 每秒從 USART2 輸出一行：
 - **1 秒視窗內的樣本數會跳動。** 資料以每批 100 組進來，視窗是以時間切分，所以 `N` 大多是 300 或 400。
 - **高通濾波以實測 ODR 349 Hz 估算截止頻率。** 前幾秒濾波器尚在收斂，RMS 數值會偏高。
  
+## 授權
+ 
+`Core/` 下我撰寫的應用程式碼（`adxl362.*`、`ringbuffer.*`，以及 `main.c`、`freertos.c` 的 USER CODE 區段）以 MIT License 釋出，見 [LICENSE](LICENSE)。`Drivers/` 與 `Middlewares/` 是 STMicroelectronics 與 FreeRTOS 提供的程式碼，適用各自目錄內的授權條款。

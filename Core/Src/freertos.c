@@ -50,6 +50,10 @@ void vMonitorTask(void *);
 /* USER CODE BEGIN PD */
 #define VIB_HPF_ALPHA   0.01f
 #define SENSOR_STALL_TIMEOUT_MS   500U
+
+// ringbuffer info
+#define FIFO_WATERMARK_SAMPLES  300
+#define DMA_TRANSFER_LEN	(1 + FIFO_WATERMARK_SAMPLES * 2)
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -67,7 +71,10 @@ TaskHandle_t xProcessTaskHandle = NULL;
 TaskHandle_t xMonitorTaskHandle = NULL;
 QueueHandle_t xSampleQueue      = NULL;
 RingBuffer_t fifo_rb = {0};
-ThreeAxisData_t fifo_latest_data = {0};
+
+
+uint8_t spi_tx_buf[DMA_TRANSFER_LEN] = {ADXL362_CMD_READ_FIFO};
+uint8_t spi_rx_buf[DMA_TRANSFER_LEN];
 volatile uint8_t spi_dma_busy;
 volatile uint32_t total_samples_cnt = 0;
 volatile uint32_t exti_cnt = 0;
@@ -76,8 +83,8 @@ volatile uint32_t spi_start_fail_cnt = 0;
 volatile uint32_t exit_busy_skip_cnt = 0;
 volatile uint32_t misalign_drop_cnt = 0;
 volatile uint32_t rb_overflow_cnt = 0;
+volatile uint32_t woverflow_cnt = 0;
 volatile uint32_t spi_error_cnt = 0;
-volatile uint32_t fifo_reset_cnt = 0;
 volatile uint32_t int1_retrigger_cnt = 0;   // stall recovered by re-triggering EXTI (INT1 still high)
 volatile uint32_t sensor_reinit_cnt = 0;    // stall recovered by soft reset + reconfigure
 
@@ -110,8 +117,7 @@ typedef struct {
     uint32_t exit_busy_skip_cnt;         
     uint32_t misalign_drop_cnt;          
     uint32_t rb_overflow_cnt;           
-    uint32_t spi_error_cnt;              
-    uint32_t fifo_reset_cnt;    
+    uint32_t spi_error_cnt;
     uint32_t sensor_reinit_cnt;         
 } PerfStats_t;
 volatile PerfStats_t g_perf = {0};
@@ -196,9 +202,9 @@ void MX_FREERTOS_Init(void) {
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
-  BaseType_t ret1 = xTaskCreate(vSensorTask, "Sensor",  256, NULL, osPriorityHigh, &xSensorTaskHandle);
-  BaseType_t ret2 = xTaskCreate(vProcessTask, "Process", 512, NULL, osPriorityNormal, &xProcessTaskHandle);
-  BaseType_t ret3 = xTaskCreate(vMonitorTask, "Monitor", 256, NULL, osPriorityLow, &xMonitorTaskHandle);
+  xTaskCreate(vSensorTask, "Sensor",  256, NULL, osPriorityHigh, &xSensorTaskHandle);
+  xTaskCreate(vProcessTask, "Process", 512, NULL, osPriorityNormal, &xProcessTaskHandle);
+  xTaskCreate(vMonitorTask, "Monitor", 256, NULL, osPriorityLow, &xMonitorTaskHandle);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -228,7 +234,7 @@ void StartDefaultTask(void *argument)
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
 static void spi_link_test(uint32_t loops){
-    static uint8_t tx[2 + 0x2F] = {0x0B, 0x00};
+    static uint8_t tx[2 + 0x2F] = {ADXL362_CMD_READ_REG, 0x00};
     static uint8_t rx[sizeof tx], ref[sizeof tx];
     uint32_t err = 0;
 
@@ -310,7 +316,7 @@ static void sensor_recover_from_stall(void){
 }
 
 void vSensorTask(void *pvParameters){
-	Return_State_t t = write_ADXL_Register(0x1F,  0x52);	// reset the ADXL362
+	write_ADXL_Register(0x1F,  0x52);	// reset the ADXL362
     vTaskDelay(pdMS_TO_TICKS(2));   // reset needs at lest 0.5ms
 
     set_ADXL_FIFO();
@@ -325,7 +331,7 @@ void vSensorTask(void *pvParameters){
     if(HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_SET) {
       __HAL_GPIO_EXTI_GENERATE_SWIT(GPIO_PIN_0);    
     }
-    uint32_t last_tick = HAL_GetTick();
+    // uint32_t last_tick = HAL_GetTick();
 
     ThreeAxisData_t smaple = {0};
     for (;;) {
@@ -407,12 +413,11 @@ void vProcessTask(void *pvParameters){
                 rms_mg = sqrtf((float)(sum_sq_x/window_samples) + (float)(sum_sq_y/window_samples) + (float)(sum_sq_z/window_samples));
             }
         
-    	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | Drops=%lu | sf=%lu | eb: %lu | md: %lu | ro: %lu | se: %lu | ec: %lu | rt: %lu | ri: %lu\r\n",
+    	    printf("[1s] N=%lu | RMS=%.1f mg | Peak=%.1f mg | Total=%lu | qd=%lu | sf=%lu | se: %lu | eb: %lu | md: %lu | ro: %lu | ec: %lu | rt: %lu | ri: %lu\r\n",
                     window_samples, rms_mg, window_peak_mg,
                     total_samples_cnt, queue_drop_cnt, spi_start_fail_cnt,
-                    exit_busy_skip_cnt, misalign_drop_cnt, rb_overflow_cnt,
-                    spi_error_cnt, exti_cnt, int1_retrigger_cnt, sensor_reinit_cnt);
-
+                    spi_error_cnt, exit_busy_skip_cnt, misalign_drop_cnt, 
+                    rb_overflow_cnt, exti_cnt, int1_retrigger_cnt, sensor_reinit_cnt);
     	   
 
     	    window_start_tick = now_tick;
@@ -479,7 +484,6 @@ void UpdatePerfStats(void) {
     g_perf.misalign_drop_cnt   = misalign_drop_cnt;
     g_perf.rb_overflow_cnt     = rb_overflow_cnt;
     g_perf.spi_error_cnt       = spi_error_cnt;
-    g_perf.fifo_reset_cnt      = fifo_reset_cnt;
     g_perf.sensor_reinit_cnt   = sensor_reinit_cnt;
 
     g_perf.uptime_sec = (uint32_t)(xTaskGetTickCount() / configTICK_RATE_HZ);

@@ -28,12 +28,6 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "adxl362.h"
-#include <stm32l4xx_ll_rcc.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <stdbool.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -42,10 +36,6 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-// measure
-#define MEASURE_WINDOW_MS 60000U
-#define BUSY_MS 5U
-
 
 /* USER CODE END PD */
 
@@ -58,43 +48,7 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-// adxl
-uint8_t spi_tx_buf[DMA_TRANSFER_LEN] = {0x0D};
-uint8_t spi_rx_buf[DMA_TRANSFER_LEN] = {0};
 
-// interupt related
-volatile uint32_t exti0_count = 0;
-volatile uint32_t tim2_clock = 0;
-
-// ring buffer
-// RingBuffer_t fifo_rb = {0};
-uint32_t sw_rb_overflow_cnt = 0;
-
-// while variable
-// ThreeAxisData_t fifo_latest_data = {0};
-volatile uint32_t axis_sync_err_cnt = 0;
-volatile uint32_t fifo_overflow_cnt = 0;
-
-
-// debug
-volatile HAL_StatusTypeDef last_hal_status;
-volatile HAL_SPI_StateTypeDef last_spi_state;
-volatile uint32_t last_spi_error;
-// volatile uint32_t spi_start_fail_cnt = 0;
-// volatile uint32_t exit_busy_skip_cnt = 0;
-// volatile uint32_t spi_error_cnt = 0;
-
-// measure
-// volatile uint32_t total_samples_cnt = 0;
-uint64_t poll_idle_cycle = 0;
-uint64_t poll_read_cycle = 0;
-uint64_t datainterrupt_idle_cycle = 0;
-volatile uint64_t datainterrupt_read_cycle = 0;
-volatile uint64_t fifowatermark_read_cycle = 0;
-volatile uint64_t fifowatermark_idle_cycle = 0;
-volatile uint32_t misalign_drop_entries = 0;
-volatile uint32_t rb_overflow_entries = 0;
-uint64_t parse_cycle = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -106,45 +60,17 @@ void MX_FREERTOS_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+// retarget printf() to USART2
 int __io_putchar(int ch){
 	HAL_UART_Transmit(&huart2, (uint8_t*)&ch, 1, 10);
 	return 0;
 }
 
+// Enable SWT cycle counter
 void DWT_Init(void){
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CYCCNT = 0;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-}
-
-void mimicCPUBusy(uint32_t ms){
-	uint64_t target_clock = (uint64_t)SystemCoreClock * ms / 1000U;
-	uint32_t t0 = DWT->CYCCNT;
-	while(DWT->CYCCNT - t0 < target_clock) ;
-}
-
-
-
-void get_sensor_all_axes_raw_data(uint16_t xyz_raw_data[3]){
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
-	uint8_t spiCommand = 0x0B;
-	HAL_SPI_Transmit(&hspi2, &spiCommand, 1, 10);
-
-	uint8_t axis_register = 0x0E; 	// the address of XDATA_L
-	uint8_t axis_raw[6];
-	HAL_SPI_Transmit(&hspi2, &axis_register, 1, 10);
-	HAL_SPI_Receive(&hspi2, axis_raw, 6, 10);	// burst read
-	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
-
-	for(int i=0; i<3; ++i){
-		xyz_raw_data[i] = ((uint16_t)axis_raw[2*i+1] << 8) | axis_raw[2*i];
-	}
-	// printf("x raw data: %04X, y raw data: %04X, z raw data: %04X\r\n", xyz_raw_data[0], xyz_raw_data[1], xyz_raw_data[2]);
-}
-
-
-float convert_to_SI(int16_t register_data){
-	return register_data * 0.001f * 9.8;
 }
 
 /* USER CODE END 0 */
@@ -204,127 +130,8 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  write_ADXL_Register(0x1F,  0x52);	// reset the ADXL362
-  HAL_Delay(1);						// reset needs at lest 0.5ms
-
-  // set_ADXL_polling();
-
-  // set_ADXL_INT1_dataReady();		// set_ADXL_INT1_dataReady();
-  // uint8_t dummy[6];
-  // burstRead_six_ADXLRegister(XDATA_L, dummy);
-
-  set_ADXL_FIFO();
-  
-
-
-  // uint32_t old_tim2_time = tim2_clock;
-  // HAL_TIM_Base_Start(&htim2);
-
-
-  DWT_Init();
-  if(HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_SET) {
-    __HAL_GPIO_EXTI_GENERATE_SWIT(GPIO_PIN_0);    
-  }
-  uint32_t last_tick = HAL_GetTick();
-
   while (1)
   {
-	  // polling
-	  /*
-	  uint32_t t0 = DWT->CYCCNT;
-	  uint8_t state = readADXLRegister(STATUS);
-
-	  if(state & (uint8_t)1U){
-		  // burst read
-		  uint8_t raw_data[6];
-		  burstRead_six_ADXLRegister(XDATA_L, raw_data);
-		  fifo_latest_data.x_axis = ((uint16_t)(raw_data[0])) | ((uint16_t)(raw_data[1]) << 8);
-		  fifo_latest_data.y_axis = ((uint16_t)(raw_data[2])) | ((uint16_t)(raw_data[3]) << 8);
-		  fifo_latest_data.z_axis = ((uint16_t)(raw_data[4])) | ((uint16_t)(raw_data[5]) << 8);
-		  // printf("x: %f, y: %f, z: %f \r\n", convert_to_SI(fifo_latest_data.x_axis) , convert_to_SI(fifo_latest_data.y_axis), convert_to_SI(fifo_latest_data.z_axis));
-		  total_samples_cnt++;
-
-		  uint32_t dt = DWT->CYCCNT - t0;
-		  poll_read_cycle += dt;
-	  }
-	  else{
-		  uint32_t dt = DWT->CYCCNT - t0;
-		  poll_idle_cycle += dt;
-	  }
-	  */
-
-	  // data-interupt
-	  // EXTI->SWIER1 |= EXTI_SWIER1_SWI0;
-	  /*
-	  uint32_t t0 = DWT->CYCCNT;	
-	  uint32_t dt = DWT->CYCCNT - t0;
-	  datainterrupt_idle_cycle += dt;
-	  */
-
-
-	  /* read data from the Ring Buffer in adxl362 */
-	  uint16_t raw_data;
-	  bool is_read = false;
-	  uint32_t t0 = DWT->CYCCNT;
-	  while (RB_Pop(&fifo_rb, &raw_data)){
-		  uint8_t axis = (raw_data >> 14) & 0x03;          //	axis  bit
-		  int16_t accel_raw = (int16_t)(raw_data << 2) >> 2; // sign extend to 16bit
-
-		  // update three axis data
-		  if (axis == 0U)      fifo_latest_data.x_axis = accel_raw;
-		  else if (axis == 1U) fifo_latest_data.y_axis = accel_raw;
-		  else if (axis == 2U) {fifo_latest_data.z_axis = accel_raw; total_samples_cnt += 1;}
-
-		  is_read = true;
-	  }
-	  if(is_read) parse_cycle += DWT->CYCCNT - t0;
-
-	  // handle FIFO_OVERRUN
-	  /*
-	  if(readADXLRegister(INTMAP1) & (uint8_t)(1U << 3)){
-			printf("The FIFO of adxl is full\r\n");
-			set_ADXL_FIFO();
-	  }
-	  */
-
-
-	  /* print state every second */
-	  /*
-	  if(HAL_GetTick() - last_print_tick >= 1000U){
-		  last_print_tick = HAL_GetTick();
-		  // printf("last_hal_status: %d, last_spi_state: %d, last_spi_error: %lu\r\n", last_hal_status, last_spi_state, last_spi_error);
-		  printf("Total: %lu | SyncErr: %lu | HW_Ovf: %lu | SW_Ovf: %lu | SPI_Count: %lu | exit_count: %lu | X:%d Y:%d Z:%d\r\n",
-				  total_samples_cnt,
-	              axis_sync_err_cnt,
-	              fifo_overflow_cnt,
-	              sw_rb_overflow_cnt,
-				  SPI_Count,
-				  exti0_count,
-	              (int16_t)fifo_latest_data.x_axis,
-	              (int16_t)fifo_latest_data.y_axis,
-	              (int16_t)fifo_latest_data.z_axis);
-	  }
-	  */
-
-	  if(HAL_GetTick() - last_tick >= MEASURE_WINDOW_MS){
-		  __asm__ __volatile__ ("CPSID i");
-		  uint32_t tot = total_samples_cnt;
-		  uint64_t idle_cycle = fifowatermark_idle_cycle;
-		  uint64_t read_cycle = fifowatermark_read_cycle;
-		  uint64_t old_parse_cycle = parse_cycle;
-		  uint32_t old_exit0_count = exti0_count;
-		  total_samples_cnt = 0; fifowatermark_idle_cycle = 0; fifowatermark_read_cycle = 0; exti0_count = 0; parse_cycle = 0;
-		  __asm__ __volatile__ ("CPSIE i");
-
-		  uint64_t total_cyc = (uint64_t)SystemCoreClock * MEASURE_WINDOW_MS / 1000U;
-		  uint32_t load  = (uint32_t)(((uint64_t)read_cycle + (uint64_t)old_parse_cycle) * 10000U / total_cyc);   // with two digit accurate
-          uint32_t waste = (uint32_t)((uint64_t)idle_cycle * 10000U / total_cyc);
-	  	  last_tick += MEASURE_WINDOW_MS;
-	  	  printf("%lu, %lu, %lu, %lu, %lu, %lu, %lu\r\n", tot, old_exit0_count, load, waste, misalign_drop_entries, rb_overflow_entries, exit_busy_skip_cnt);
-	  }
-
-	  mimicCPUBusy(BUSY_MS);
-
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */

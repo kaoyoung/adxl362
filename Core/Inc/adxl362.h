@@ -9,7 +9,12 @@ typedef enum Return_State_t{
 	ADXL362_SPI_TransmitReceive_FAIL
 }Return_State_t;
 
+// SPI command bytes 
+#define ADXL362_CMD_WRITE_REG   0x0A
+#define ADXL362_CMD_READ_REG    0x0B
+#define ADXL362_CMD_READ_FIFO   0x0D
 
+// register address
 #define ADXL362_REG_DEVID_AD 0x00
 #define ADXL362_REG_STATUS 0x0B
 #define ADXL362_REG_XDATA_L 0x0E
@@ -29,9 +34,6 @@ typedef enum Return_State_t{
 #define ADXL362_REG_FILTER_CTL 0x2C
 #define ADXL362_REG_POWER_CTL 0x2D
 
-#define FIFO_WATERMARK_SAMPLES  300
-#define DMA_TRANSFER_LEN	(1 + FIFO_WATERMARK_SAMPLES * 2)
-
 
 
 Return_State_t write_ADXL_Register(uint8_t, uint8_t);
@@ -40,6 +42,5 @@ Return_State_t burstRead_six_ADXLRegister(uint8_t, uint8_t *);
 Return_State_t set_ADXL_polling(void);
 Return_State_t set_ADXL_INT1_dataReady(void);
 Return_State_t set_ADXL_FIFO(void);
-Return_State_t set_ADXL_MOTION_FIFO(void);
 
 #endif
