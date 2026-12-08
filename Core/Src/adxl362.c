@@ -202,7 +202,7 @@ Return_State_t set_ADXL_FIFO(void){
 	}
 
 	// set FIFO_CONTROL: AH + no record temp + stream mode
-	state = write_ADXL_Register(ADXL362_REG_FIFO_CONTROL, ADXL362_CMD_WRITE_REG);	
+	state = write_ADXL_Register(ADXL362_REG_FIFO_CONTROL, 0x0A);	
 	if(state != ADXL362_SUCCESS){
 		return state;
 	}

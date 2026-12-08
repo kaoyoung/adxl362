@@ -9,7 +9,7 @@
 - 用實測數據比較讀取策略：以 Cortex-M4 的 DWT cycle counter 量測三種讀取方式的 CPU 負載，並以模擬的主程式負載測試掉資料的情況。
 - 中斷驅動的 DMA 資料流程：EXTI → SPI2 DMA → lock-free ring buffer → task notification → queue → 運算 task。
 - 資料完整性檢查：ADXL362 FIFO 的每筆資料都帶有 2 bit 軸別標籤，用來偵測並丟棄錯位的 X/Y/Z 資料組。
-- 異常恢復：超過 1 秒沒收到資料時，SensorTask 會自動 reset ADXL362 的 FIFO。
+- 異常恢復：超過 500 ms 沒收到資料時，SensorTask 會自動恢復：INT1 仍為高電位就以軟體重新觸發 EXTI，否則 soft reset 並重新設定 ADXL362。
 - 符合 RTOS 規範的中斷優先權：EXTI 與 DMA 中斷優先權設為 6，低於 `configMAX_SYSCALL_INTERRUPT_PRIORITY`（5），因此可以安全呼叫 `FromISR` API。
 
 ## 硬體
@@ -52,7 +52,7 @@ flowchart LR
 | EXTI0 callback | ISR | 拉低 CS，啟動 601 bytes 的 SPI DMA 傳輸（1 byte 指令 + 300 筆 × 2 bytes） |
 | SPI 傳輸完成 callback | ISR | 拉高 CS，檢查軸別標籤並在錯位時重新對齊，只把完整的 X/Y/Z 資料組寫入 ring buffer，通知 SensorTask |
 | SensorTask | Task（高優先權） | 從 ring buffer 取資料，把 14 bit 資料做符號延伸，組成一筆三軸樣本送進 queue；500 ms 沒收到資料就執行異常恢復（見上方） |
-| ProcessTask | Task（一般優先權） | 每軸先經一階高通濾波去除重力與零點偏移，每 1 秒輸出各軸 RMS、向量 RMS |
+| ProcessTask | Task（一般優先權） | 每軸先經一階高通濾波去除重力與零點偏移，每 1 秒輸出 RMS 與峰值 |
  
 
  
