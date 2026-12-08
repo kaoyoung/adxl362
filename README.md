@@ -113,6 +113,8 @@ STM32_Practice.ioc       # STM32CubeMX 腳位與周邊設定
 - **CPU 負載** = 讀取和處理資料的總 cycle 數 ÷（SystemCoreClock × 60 s）。
 - **掉樣率** = 1 − 樣本數 ÷ 閒置基準樣本數。
 - ISR 與主迴圈共用的計數器以 `volatile` 宣告；快照與清零在關中斷區段內完成。
+
+
 | 模式 | 讀取方式 | 計時範圍 |
 |---|---|---|
 | Polling | 主迴圈輪詢 STATUS.DATA_READY，有資料就 burst read 6 bytes | STATUS 讀取 + burst read + 處理資料 |
