@@ -118,6 +118,7 @@ typedef struct {
     uint32_t misalign_drop_cnt;          
     uint32_t rb_overflow_cnt;           
     uint32_t spi_error_cnt;
+    uint32_t int1_retrigger_cnt;
     uint32_t sensor_reinit_cnt;         
 } PerfStats_t;
 volatile PerfStats_t g_perf = {0};
@@ -484,6 +485,7 @@ void UpdatePerfStats(void) {
     g_perf.misalign_drop_cnt   = misalign_drop_cnt;
     g_perf.rb_overflow_cnt     = rb_overflow_cnt;
     g_perf.spi_error_cnt       = spi_error_cnt;
+    g_perf.int1_retrigger_cnt  = int1_retrigger_cnt;
     g_perf.sensor_reinit_cnt   = sensor_reinit_cnt;
 
     g_perf.uptime_sec = (uint32_t)(xTaskGetTickCount() / configTICK_RATE_HZ);

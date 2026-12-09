@@ -2,11 +2,11 @@
  
 在 NUCLEO-L476RG 上實作三軸加速度資料擷取流程。ADXL362 先把資料存在晶片內建的 FIFO，達到 watermark 時觸發中斷並啟動 SPI DMA 傳輸，再由 FreeRTOS task 解析資料，每秒計算一次振動的 RMS 與峰值。
  
-決定架構前，我先在 bare-metal 環境下量測三種讀取方式（polling、data-ready 中斷、FIFO watermark + DMA）的 CPU 成本，選定 FIFO + DMA 後再放進 FreeRTOS 驗證整個系統。兩組量測結果都附在下方。
+決定架構前，我先在 bare-metal 環境下量測三種讀取方式（polling、data-ready 中斷、FIFO watermark + DMA）的實際成本。結果顯示在 400 Hz 下 CPU 負載並不是瓶頸，因此改以每秒喚醒次數與可容忍的中斷延遲作為依據，選定 FIFO + DMA，再放進 FreeRTOS 驗證整個系統。兩組量測結果都附在下方。
  
 ## 重點
  
-- 用實測數據比較讀取策略：以 Cortex-M4 的 DWT cycle counter 量測三種讀取方式的 CPU 負載，並以模擬的主程式負載測試掉資料的情況。
+- 用實測數據做架構取捨：以 Cortex-M4 的 DWT cycle counter 量測三種讀取方式，發現 400 Hz 下 CPU 負載並非瓶頸（data-ready 中斷僅 1.9%），改以喚醒次數與可容忍的中斷延遲作為選擇 FIFO + DMA 的依據。
 - 中斷驅動的 DMA 資料流程：EXTI → SPI2 DMA → lock-free ring buffer → task notification → queue → 運算 task。
 - 資料完整性檢查：ADXL362 FIFO 的每筆資料都帶有 2 bit 軸別標籤，用來偵測並丟棄錯位的 X/Y/Z 資料組。
 - 異常恢復：超過 500 ms 沒收到資料時，SensorTask 會自動恢復：INT1 仍為高電位就以軟體重新觸發 EXTI，否則 soft reset 並重新設定 ADXL362。
@@ -51,7 +51,7 @@ flowchart LR
 |---|---|---|
 | EXTI0 callback | ISR | 拉低 CS，啟動 601 bytes 的 SPI DMA 傳輸（1 byte 指令 + 300 筆 × 2 bytes） |
 | SPI 傳輸完成 callback | ISR | 拉高 CS，檢查軸別標籤並在錯位時重新對齊，只把完整的 X/Y/Z 資料組寫入 ring buffer，通知 SensorTask |
-| SensorTask | Task（高優先權） | 從 ring buffer 取資料，把 14 bit 資料做符號延伸，組成一筆三軸樣本送進 queue；500 ms 沒收到資料就執行異常恢復（見上方） |
+| SensorTask | Task（高優先權） | 從 ring buffer 取資料，把 14 bit 資料做符號延伸，組成一筆三軸樣本送進 queue；500 ms 沒收到資料就執行異常恢復 |
 | ProcessTask | Task（一般優先權） | 每軸先經一階高通濾波去除重力與零點偏移，每 1 秒輸出 RMS 與峰值 |
  
 
@@ -99,7 +99,7 @@ STM32_Practice.ioc       # STM32CubeMX 腳位與周邊設定
 | 項目 | 設定 |
 |---|---|
 | 感測器 | ADXL362，ODR 設定 400 Hz |
-| 實測 ODR | 約 349 Hz（內部振盪器偏差，見下方說明） |
+| 實測 ODR | 約 350 Hz |
 | MCU | NUCLEO-L476RG，SystemCoreClock = 64 MHz |
 | SPI | 4 Mbit/s |
 | USART（輸出結果） | 115200 baud, 8N1，每分鐘輸出一次 |
@@ -134,55 +134,70 @@ STM32_Practice.ioc       # STM32CubeMX 腳位與周邊設定
 | FIFO + DMA | 閒置 | ≈ 20970 | ≈ 349.5 Hz | ≈ 7 | ≈ 11 µs | 0.39–0.41% | 0% | 0% |
 | FIFO + DMA | 忙碌 5 ms | ≈ 20965 | ≈ 349.4 Hz | ≈ 7 | ≈ 9 µs | 0.32% | 0% | ≈ 0% |
  
-### 各模式原始數據
+
+### 結論與取捨
  
-**Polling**（欄位：樣本數, load ×100, waste ×100）
- 
-| 情境 | 樣本數範圍 | load | waste | 備註 |
-|---|---|---|---|---|
-| 閒置 | 20946 – 20963 | 297 – 298 | 9339 | 樣本數隨溫度緩慢上升約 0.08% |
-| 忙碌 5 ms | 11791 – 11792 | 164 | 0 | 每圈 ≈ 5.088 ms，由 MCU 時脈主導，非常穩定 |
- 
-**Data-ready 中斷**（欄位：樣本數, 中斷次數, load ×100）
- 
-| 情境 | 樣本數範圍 | 中斷次數 = 樣本數 | load |
-|---|---|---|---|
-| 閒置 | 20978 – 20990 | 是 | 198 |
-| 忙碌 5 ms | 20972 – 20986 | 是 | 192 |
- 
-**FIFO + DMA**（欄位：樣本數, EXTI 次數, load ×100）
- 
-| 情境 | 樣本數 | EXTI 次數/分鐘 | load |
-|---|---|---|---|
-| 閒置 | 20950 / 21000 交替 | 419 / 420 | 39 – 41 |
-| 忙碌 5 ms | 20950 / 21000 交替 | 419 / 420 | 32 |
- 
-> 資料以 50 組為一批進入，每分鐘樣本數只會是 50 的倍數，因此在 20950 與 21000 之間交替，應以多窗平均判讀。
+- polling 不適用：主迴圈一忙，掉樣率就達 43.7%。
+- CPU 負載不是選擇 FIFO + DMA 的理由：data-ready 中斷在 400 Hz 下只佔 1.9%，FIFO + DMA 的 0.4% 雖然更低，但兩者對系統都不構成負擔。
+- 真正的差別在喚醒次數與延遲容忍度：
+  - 每秒中斷次數：data-ready 約 350 次，FIFO + DMA 約 7 次（main 分支 watermark 300 筆時約 3.5 次）。中斷越少，MCU 越有機會進入低功耗模式。
+  - 可容忍的中斷延遲：data-ready 必須在下一筆資料到來前（約 2.9 ms）讀走；FIFO 觸發 watermark 後還有 512 − 300 = 212 筆空間，約 175 ms 後才會溢位 (依資料手冊與設定 400 HZ 所推算的值)。
 
 
-## 執行時的輸出
+## 系統驗證（FreeRTOS 版本）
  
-ProcessTask 每秒從 USART2 輸出一行：
+以下皆為 main 分支目前的 FreeRTOS 版本（watermark 300 筆）在實機上的量測結果，感測器保持靜止。
  
-| 欄位 | 意義 |
+
+### SPI DMA 波形
+ 
+以邏輯分析儀擷取 INT1、CS、SCLK、MOSI、MISO，用 PulseView 解碼。
+ 
+![單次 SPI DMA 傳輸](docs/images/single_spi.png)
+ 
+- MOSI 為 `0x0D` 後接 `0x00`；
+
+
+### 序列埠輸出
+ 
+```
+[1s] N=300 | RMS=1784.1 mg | Peak=4716.2 mg | Total=300 | qd=0 | sf=0 | se: 0 | eb: 0 | md: 0 | ro: 0 | ec: 3 | rt: 0 | ri: 0
+[1s] N=400 | RMS=79.2 mg | Peak=224.4 mg | Total=700 | qd=0 | sf=0 | se: 0 | eb: 0 | md: 0 | ro: 0 | ec: 7 | rt: 0 | ri: 0
+[1s] N=300 | RMS=6.3 mg | Peak=15.4 mg | Total=1000 | qd=0 | sf=0 | se: 0 | eb: 0 | md: 0 | ro: 0 | ec: 10 | rt: 0 | ri: 0
+[1s] N=400 | RMS=6.0 mg | Peak=14.6 mg | Total=1400 | qd=0 | sf=0 | se: 0 | eb: 0 | md: 0 | ro: 0 | ec: 14 | rt: 0 | ri: 0
+[1s] N=300 | RMS=5.7 mg | Peak=14.7 mg | Total=1700 | qd=0 | sf=0 | se: 0 | eb: 0 | md: 0 | ro: 0 | ec: 17 | rt: 0 | ri: 0
+[1s] N=400 | RMS=6.0 mg | Peak=15.5 mg | Total=2100 | qd=0 | sf=0 | se: 0 | eb: 0 | md: 0 | ro: 0 | ec: 21 | rt: 0 | ri: 0
+```
+ 
+`N`：本秒樣本數；`Total`：累計樣本數；`ec`：EXTI 次數；`qd` / `sf` / `se` / `eb` / `md` / `ro`：queue 丟棄、DMA 啟動失敗、SPI 錯誤、忙碌略過、錯位略過、ring buffer 溢位；`rt` / `ri`：重新觸發 EXTI / 重設感測器次數。
+ 
+每行 `Total` 都等於 `ec` × 100，即每次中斷完整讀回 100 組。第 3 秒起 RMS 約 6 mg，是靜止時的雜訊底；前兩行見「已知限制」。
+
+
+### 一小時連續運作
+ 
+`uptime_sec` 到 3600 時鎖定 `g_perf` 快照，以 Live Expressions 讀取。
+ 
+| 項目 | 結果 |
 |---|---|
-| `N` | 這 1 秒內處理的三軸樣本數 |
-| `RMS` | 去除 DC 後的向量 RMS |
-| `Peak` | 去除 DC 後的峰值（mg） |
-| `Total` | 開機以來的樣本總數 |
-| `qd` | queue 滿而丟棄的樣本數 |
-| `sf` / `se` | SPI DMA 啟動失敗次數 / SPI 錯誤次數 |
-| `eb` | DMA 傳輸中又收到 EXTI 而略過的次數 |
-| `md` / `ro` | 重新對齊時略過的 FIFO 項目數 / ring buffer 滿而丟棄的項目數 |
-| `ec` | EXTI 中斷總次數 |
-| `rt` / `ri` | 異常恢復：重新觸發 EXTI 的次數 / 重新初始化感測器的次數 |
+| 樣本總數 / EXTI 次數 | 1,265,000 / 12,650（恰為 100 倍） |
+| 所有錯誤與恢復計數 | 0 |
+| CPU 負載（最後 2 秒 / 最大） | 2.58% / 3.57% |
+| 最小剩餘 heap | 1,696 bytes |
+| 剩餘 stack（words）Sensor / Process / Monitor / Idle | 201 / 303 / 68 / 104 |
+
+
+- CPU 負載包含每秒的阻塞式 UART 輸出（約 1.1%），與 bare-metal 數字不能直接比較。
+ 
+![一小時後的 g_perf](docs/images/g_perf_1h.jpg)
+
 
 ## 已知限制
  
-- **忙碌情境的實驗設計無法區分兩種中斷式讀法。** 忙碌情境是在主迴圈忙等 5 ms，而中斷式讀法本來就不受主迴圈影響，所以 data-ready 中斷與 FIFO + DMA 的掉樣率都接近 0%。目前兩者唯一的差別是 CPU 負載（約 1.9% 對 0.4%）。要真正比較兩者，需要加入會延遲中斷回應的情境，例如週期性關中斷的 critical section。
-- **1 秒視窗內的樣本數會跳動。** 資料以每批 100 組進來，視窗是以時間切分，所以 `N` 大多是 300 或 400。
-- **高通濾波以實測 ODR 349 Hz 估算截止頻率。** 前幾秒濾波器尚在收斂，RMS 數值會偏高。
- 
+- **忙碌情境只考倒 polling**：無法區分兩種中斷式讀法；延遲容忍度的差異尚未實測，需加入週期性關中斷的情境。
+- **`N` 在 300 / 400 間跳動**：資料每批 100 組，視窗以時間切分。
+- **開機首秒數值異常**（RMS 1784 mg、峰值 4716 mg）：濾波器以首筆樣本初始化，首筆無效時誤差每筆 ×0.99 衰減；第 2 秒與第 1 秒的峰值比 0.048 ≈ 0.99³⁰⁰ 吻合。推測為感測器進入量測模式後 4/ODR 內的無效資料，可丟棄前幾筆修正。
+
 ## 授權
  
 `Core/` 下我撰寫的應用程式碼（`adxl362.*`、`ringbuffer.*`，以及 `main.c`、`freertos.c` 的 USER CODE 區段）以 MIT License 釋出，見 [LICENSE](LICENSE)。`Drivers/` 與 `Middlewares/` 是 STMicroelectronics 與 FreeRTOS 提供的程式碼，適用各自目錄內的授權條款。
