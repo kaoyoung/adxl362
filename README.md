@@ -66,7 +66,7 @@ Core/
 │   ├── ringbuffer.h     # Lock-free SPSC ring buffer
 │   └── FreeRTOSConfig.h
 └── Src/
-    ├── adxl362.c        # 暫存器讀寫、burst read、FIFO 與動作偵測設定
+    ├── adxl362.c        # 暫存器讀寫、burst read、FIFO 設定
     ├── ringbuffer.c     # 批次寫入（含軸別檢查）與讀出
     ├── freertos.c       # Task、EXTI 與 SPI DMA callback
     └── main.c           # 時脈與周邊初始化、DWT 設定
@@ -79,7 +79,7 @@ STM32_Practice.ioc       # STM32CubeMX 腳位與周邊設定
  
 1. 在 STM32CubeIDE 以 File → Import → Existing Projects into Workspace 匯入 repo 根目錄。
 2. 以 Debug 設定建置，透過板上的 ST-LINK 燒錄到 NUCLEO-L476RG。
-3. 依「接線」表接上 ADXL362，用 115200 8N1 開啟 ST-LINK 虛擬 COM port，每秒會輸出一行統計（欄位見「執行時的輸出」）。
+3. 依「接線」表接上 ADXL362，用 115200 8N1 開啟 ST-LINK 虛擬 COM port，每秒會輸出一行統計（欄位見「序列埠輸出」）。
  
 ## 量測
  
@@ -141,7 +141,7 @@ STM32_Practice.ioc       # STM32CubeMX 腳位與周邊設定
 - CPU 負載不是選擇 FIFO + DMA 的理由：data-ready 中斷在 400 Hz 下只佔 1.9%，FIFO + DMA 的 0.4% 雖然更低，但兩者對系統都不構成負擔。
 - 真正的差別在喚醒次數與延遲容忍度：
   - 每秒中斷次數：data-ready 約 350 次，FIFO + DMA 約 7 次（main 分支 watermark 300 筆時約 3.5 次）。中斷越少，MCU 越有機會進入低功耗模式。
-  - 可容忍的中斷延遲：data-ready 必須在下一筆資料到來前（約 2.9 ms）讀走；FIFO 觸發 watermark 後還有 512 − 300 = 212 筆空間，約 175 ms 後才會溢位 (依資料手冊與設定 400 HZ 所推算的值)。
+  - 可容忍的中斷延遲：data-ready 必須在下一筆資料到來前（約 2.5 ms, 以 400 Hz 計算）讀走；FIFO 觸發 watermark 後還有 512 − 300 = 212 筆空間，約 177 ms 後才會溢位 (依資料手冊與設定 400 Hz 所推算的值)。
 
 
 ## 系統驗證（FreeRTOS 版本）
@@ -154,8 +154,9 @@ STM32_Practice.ioc       # STM32CubeMX 腳位與周邊設定
 以邏輯分析儀擷取 INT1、CS、SCLK、MOSI、MISO，用 PulseView 解碼。
  
 ![單次 SPI DMA 傳輸](images/single_spi.png)
- 
-- MOSI 為 `0x0D` 後接 `0x00`；
+
+- MOSI 為 `0x0D` 後接 `0x00`。
+- INT1 在讀出前幾筆後即降回低電位（FIFO 已低於 watermark）。
 
 
 ### 序列埠輸出
