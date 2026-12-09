@@ -153,7 +153,7 @@ STM32_Practice.ioc       # STM32CubeMX 腳位與周邊設定
  
 以邏輯分析儀擷取 INT1、CS、SCLK、MOSI、MISO，用 PulseView 解碼。
  
-![單次 SPI DMA 傳輸](docs/images/single_spi.png)
+![單次 SPI DMA 傳輸](images/single_spi.png)
  
 - MOSI 為 `0x0D` 後接 `0x00`；
 
@@ -189,7 +189,7 @@ STM32_Practice.ioc       # STM32CubeMX 腳位與周邊設定
 
 - CPU 負載包含每秒的阻塞式 UART 輸出（約 1.1%），與 bare-metal 數字不能直接比較。
  
-![一小時後的 g_perf](docs/images/g_perf_1h.jpg)
+![一小時後的 g_perf](images/g_perf_1h.jpg)
 
 
 ## 已知限制
